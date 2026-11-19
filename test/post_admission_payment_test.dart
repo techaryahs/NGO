@@ -731,4 +731,55 @@ void main() {
       expect(patient['currentDueAmount'], 0);
     },
   );
+
+  testWidgets(
+    'AP5: dialog accepts 6000 advance against pending 4800, displays Advance: ₹1,200, and rejects zero/negative/non-numeric',
+    (tester) async {
+      patient.addAll({
+        'advanceBilledAmount': 4800,
+        'totalPaidAmount': 0,
+        'currentDueAmount': 4800,
+        'payments': <Map<String, dynamic>>[],
+      });
+      await openDialog(tester, reference: '123456789099');
+      expect(find.text('Pending: ₹4800.00'), findsOneWidget);
+      final amountField = find.widgetWithText(
+        TextFormField,
+        'Amount to collect (₹)',
+      );
+
+      for (final invalid in ['0', '-100', 'abc']) {
+        await tester.enterText(amountField, invalid);
+        await tester.pump();
+        expect(find.textContaining('Advance:'), findsNothing);
+        await tester.ensureVisible(find.text('Confirm received payment'));
+        await tester.tap(find.text('Confirm received payment'));
+        await tester.pump();
+        expect(
+          find.text('Enter a positive amount within the pending balance.'),
+          findsOneWidget,
+        );
+        expect(writes, isEmpty);
+      }
+
+      await tester.enterText(amountField, '6000');
+      await tester.pump();
+      expect(find.textContaining('Advance: ₹1,200'), findsOneWidget);
+      expect(
+        find.text('Advance: ₹1,200.00 will be recorded as advance credit'),
+        findsOneWidget,
+      );
+      expect(find.text('Remaining after payment: ₹0.00'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Confirm received payment'));
+      await tester.tap(find.text('Confirm received payment'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(writes, hasLength(1));
+      expect(writes.single['amount'], 6000);
+      expect(writes.single['collectOutstanding'], isTrue);
+      expect(writes.single['pendingAmount'], 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

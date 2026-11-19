@@ -258,8 +258,8 @@ export async function paymentRoutes(fastify: FastifyInstance, _opts: FastifyPlug
         }
       }
 
-      // Pay Now/Pay Remaining collects only the currently owed balance. Other
-      // established receipt workflows may intentionally record an advance.
+      // Pay Now/Pay Remaining validates the quoted outstanding balance before
+      // accepting a collection (including a deliberate advance overpayment).
       // Check after idempotency so replaying a committed payment still succeeds
       // when that payment has already reduced the outstanding amount to zero.
       if (checkoutAt && body.type === 'refund') {
@@ -282,14 +282,17 @@ export async function paymentRoutes(fastify: FastifyInstance, _opts: FastifyPlug
             !projection.stays.some(s => s.status === 'active' && stayCycle(s, patient.rows[0]) === cycle)))
           throw httpError(409, 'Verify the active admission and placement before collecting an extension balance');
         const balance = projection.balances[cycle];
-        // The quote and the current server-time projection must both authorize
-        // the amount; a stale quote cannot authorize extra collection.
+        // The quote and the current server-time projection must agree on the
+        // outstanding due; a stale quote cannot authorize collection, while a
+        // deliberate advance overpayment against a current quote is allowed.
         const quoted = checkoutAt ? await projectBilling(client, patient.rows[0], { checkoutAt }) : projection;
         const quotedBalance = quoted.balances[cycle];
         if (quotedBalance?.reconciliationRequired) throw httpError(409, 'Reconcile receipt allocations, admission identities and invoice evidence for this admission before collecting an outstanding balance');
-        if (!quotedBalance || cents(amount) > cents(quotedBalance.due)) throw httpError(409, 'Payment exceeds the quoted outstanding balance. Refresh the bill before collecting payment.');
         if (balance?.reconciliationRequired) throw httpError(409, 'Reconcile receipt allocations, admission identities and invoice evidence for this admission before collecting an outstanding balance');
-        if (!balance || cents(amount) > cents(balance.due)) throw httpError(409, 'Payment exceeds the current outstanding balance. Refresh the bill before collecting payment.');
+        if (!quotedBalance || !balance) throw httpError(409, 'Refresh the bill before collecting payment.');
+        if (cents(quotedBalance.due) !== cents(balance.due)) throw httpError(409, 'Quoted outstanding balance no longer matches the current balance. Refresh the bill before collecting payment.');
+        if (body.quotedDue != null && cents(body.quotedDue) !== cents(balance.due)) throw httpError(409, 'Quoted outstanding balance no longer matches the current balance. Refresh the bill before collecting payment.');
+        if (cents(balance.due) <= 0) throw httpError(409, 'No outstanding balance remains. Refresh the bill before collecting payment.');
       }
 
       const paymentDate = body.date != null ? new Date(body.date) : new Date();

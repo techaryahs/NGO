@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../../../services/service_locator.dart';
 import '../../../utils/pricing_helper.dart';
@@ -209,8 +210,11 @@ class _PatientPaymentDialogState extends State<_PatientPaymentDialog> {
         !_loadingBalance &&
         amount != null &&
         amount.isFinite &&
-        amount >= 0.01 &&
-        amount <= _pending;
+        amount >= 0.01;
+    final advanceCents = validAmount
+        ? (amount * 100).round() - (_pending * 100).round()
+        : 0;
+    final advance = advanceCents > 0 ? advanceCents / 100.0 : 0.0;
     return PopScope(
       canPop: !_submitting,
       child: AlertDialog(
@@ -231,7 +235,7 @@ class _PatientPaymentDialogState extends State<_PatientPaymentDialog> {
                     Text('Pending: ₹${_pending.toStringAsFixed(2)}'),
                   if (_balanceReady && validAmount)
                     Text(
-                      'Remaining after payment: ₹${(_pending - amount).toStringAsFixed(2)}',
+                      'Remaining after payment: ₹${(_pending - amount).clamp(0, double.infinity).toStringAsFixed(2)}',
                     ),
                   if (widget.allowOfflineMethods) ...[
                     DropdownButtonFormField<String>(
@@ -295,6 +299,20 @@ class _PatientPaymentDialogState extends State<_PatientPaymentDialog> {
                       return null;
                     },
                   ),
+                  if (_balanceReady && advance > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Advance: ₹${NumberFormat('#,##,##0.00', 'en_IN').format(advance)} will be recorded as advance credit',
+                          style: TextStyle(
+                            color: Colors.amber.shade900,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 20),
                   if (validAmount && _method == 'ONLINE') ...[
                     Text(

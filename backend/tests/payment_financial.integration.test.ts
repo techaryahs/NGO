@@ -335,4 +335,125 @@ describe.skipIf(!enabled)('isolated PostgreSQL payment financial accuracy', () =
       if (pending) await pending;
     }
   }, 10000);
+
+  describe('advance (over-) payment on Record Payment flow (AP1-AP4)', () => {
+    const apAdmission = '2026-01-01T06:00:00Z';
+    const apExit = '2026-01-31T12:00:00Z';
+    const apCycle = String(Date.parse(apAdmission));
+
+    async function seedActiveStay(presentDays: number) {
+      expect((await send('POST', '/rooms', {
+        id: 'r_ap', roomNumber: 'AP1', roomType: 'general', beds: [{ id: 'b_ap', bedLabel: '1' }],
+      })).statusCode).toBe(201);
+      const reg = await send('POST', '/patients/register', {
+        id: 'p_ap', fullName: 'Synthetic Advance Patient', dateOfBirth: '1990-01-01', gender: 'Female',
+        contactNumber: '000', emergencyContact: '000', emergencyContactName: 'Synthetic',
+        medicalCondition: 'Synthetic', admissionDate: apAdmission, registrationDate: apAdmission,
+        exitDate: apExit, registrationNumber: 'ap-9020',
+        attendants: [{ id: 'att_ap', name: 'Helper', startDate: '2026-01-01' }],
+        stays: [{ id: 's_ap', patientId: 'p_ap', roomId: 'r_ap', bedId: 'b_ap', admissionDate: apAdmission, durationDays: 30, cycleId: apCycle }],
+      });
+      expect(reg.statusCode, reg.body).toBe(201);
+      const attendantId = reg.json().patient.attendants[0].id;
+      await markDays(1, presentDays, attendantId);
+      return { attendantId };
+    }
+
+    async function markDays(fromDay: number, toDay: number, attendantId: string) {
+      for (let d = fromDay; d <= toDay; d++) {
+        const date = `2026-01-${String(d).padStart(2, '0')}`;
+        expect((await send('POST', '/attendance', {
+          patientId: 'p_ap', date, payload: { status: 'Present' },
+        })).statusCode).toBe(200);
+        expect((await send('POST', '/attendance', {
+          patientId: 'p_ap', date, kind: 'attendant_attendance',
+          payload: { [attendantId]: { attendantId, status: 'Present' } },
+        })).statusCode).toBe(200);
+      }
+    }
+
+    it('AP1: active cycle due ₹4,800 accepts ₹6,000 advance on the quoted cycle (due ₹0, refundDue ₹1,200, paid ₹6,000)', async () => {
+      await seedActiveStay(12);
+      const before = (await send('GET', '/patients/p_ap/financials')).json();
+      expect(before.patient.admissionBalances[apCycle]).toMatchObject({ total: 4800, paid: 0, due: 4800, refundDue: 0 });
+
+      const res = await send('POST', '/payments', {
+        id: 'ap1-overpay', patientId: 'p_ap', cycleId: apCycle, amount: '6000.00',
+        method: 'cash', date: '2026-01-13', collectOutstanding: true,
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      expect(res.json().resultingBalances[apCycle]).toMatchObject({
+        total: 4800, paid: 6000, netPaid: 6000, due: 0, refundDue: 1200,
+      });
+
+      const rows = (await query("SELECT id, cycle_id, amount::text FROM payments WHERE patient_id='p_ap'")).rows;
+      expect(rows).toEqual([{ id: 'ap1-overpay', cycle_id: apCycle, amount: '6000.00' }]);
+    });
+
+    it('AP2: after AP1 advance, further charges bringing total to ₹6,400 consume the ₹1,200 advance (due ₹400, refundDue ₹0)', async () => {
+      const { attendantId } = await seedActiveStay(12);
+      const pay = await send('POST', '/payments', {
+        id: 'ap2-overpay', patientId: 'p_ap', cycleId: apCycle, amount: '6000.00',
+        method: 'cash', date: '2026-01-13', collectOutstanding: true,
+      });
+      expect(pay.statusCode, pay.body).toBe(201);
+
+      await markDays(13, 16, attendantId);
+      const after = (await send('GET', '/patients/p_ap/financials')).json();
+      expect(after.patient.admissionBalances[apCycle]).toMatchObject({
+        total: 6400, paid: 6000, netPaid: 6000, due: 400, refundDue: 0,
+      });
+    });
+
+    it('AP3: stale quote (quoted due ₹4,800 vs current due ₹6,800) still returns 409 Refresh the bill', async () => {
+      await seedActiveStay(17);
+      const current = (await send('GET', '/patients/p_ap/financials')).json();
+      expect(current.patient.admissionBalances[apCycle]).toMatchObject({ total: 6800, due: 6800 });
+
+      // Stale checkoutAt quote (Jan 12 -> ₹4,800 due) vs current projection (Jan 17 -> ₹6,800 due)
+      const staleCheckout = await send('POST', '/payments', {
+        id: 'ap3-stale-checkout', patientId: 'p_ap', cycleId: apCycle, amount: '6000.00',
+        method: 'cash', date: '2026-01-18', collectOutstanding: true,
+        checkoutAt: Date.parse('2026-01-12T12:00:00Z'),
+      });
+      expect(staleCheckout.statusCode, staleCheckout.body).toBe(409);
+      expect(staleCheckout.json().message).toContain('Refresh the bill before collecting payment.');
+
+      // Stale client quotedDue (₹4,800) vs current due (₹6,800)
+      const staleDue = await send('POST', '/payments', {
+        id: 'ap3-stale-due', patientId: 'p_ap', cycleId: apCycle, amount: '6000.00',
+        method: 'cash', date: '2026-01-18', collectOutstanding: true,
+        quotedDue: 4800,
+      });
+      expect(staleDue.statusCode, staleDue.body).toBe(409);
+      expect(staleDue.json().message).toContain('Refresh the bill before collecting payment.');
+
+      expect((await query("SELECT id FROM payments WHERE patient_id='p_ap'")).rows).toEqual([]);
+    });
+
+    it('AP4: refund exceeding remaining excess still 409s; zero and negative payments still rejected', async () => {
+      await seedActiveStay(12);
+      expect((await send('POST', '/payments', {
+        id: 'ap4-overpay', patientId: 'p_ap', cycleId: apCycle, amount: '6000.00',
+        method: 'cash', date: '2026-01-13', collectOutstanding: true,
+      })).statusCode).toBe(201);
+
+      const excessRefund = await send('POST', '/payments', {
+        id: 'ap4-excess-refund', patientId: 'p_ap', cycleId: apCycle, type: 'refund',
+        amount: '-1200.01', method: 'cash', date: '2026-01-13',
+      });
+      expect(excessRefund.statusCode, excessRefund.body).toBe(409);
+      expect(excessRefund.json().message).toContain('Refund exceeds the remaining excess payment');
+
+      expect((await send('POST', '/payments', {
+        id: 'ap4-zero', patientId: 'p_ap', cycleId: apCycle, amount: '0',
+        method: 'cash', date: '2026-01-13', collectOutstanding: true,
+      })).statusCode).toBe(400);
+
+      expect((await send('POST', '/payments', {
+        id: 'ap4-negative', patientId: 'p_ap', cycleId: apCycle, type: 'payment',
+        amount: '-100.00', method: 'cash', date: '2026-01-13', collectOutstanding: true,
+      })).statusCode).toBe(400);
+    });
+  });
 });
