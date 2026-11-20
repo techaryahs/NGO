@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { getClient } from '../db/index.js';
 import { attendantId } from '../db/identifiers.js';
 import { receiptCycle, projectBilling, persistBilling } from '../services/billing.js';
+import { episodeAdmission, prepareStaySnapshot } from '../services/attendant_roster.js';
 
 export interface ImportOptions {
   filePath: string;
@@ -739,6 +740,20 @@ export async function runFirebaseImport(options: ImportOptions): Promise<ImportS
         const duration = parseInt(String(s.durationDays || 1), 10);
         const expected = parseDate(s.expectedDischargeDate) || new Date(admission.getTime() + duration * 86400000);
         const expiry = parseDate(s.expiryDate) || expected;
+        const cycleId = s.cycleId != null ? String(s.cycleId) : s.patientSnapshot?.admissionDate != null ? String(s.patientSnapshot.admissionDate) : null;
+        let snapshot = s.patientSnapshot || {};
+        if (Array.isArray(snapshot.attendants)) {
+          await client.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE', [s.patientId]);
+          const previous = (await client.query(
+            'SELECT admission_date,cycle_id,patient_snapshot FROM stays WHERE id=$1 AND patient_id=$2 FOR UPDATE',
+            [stayId, s.patientId],
+          )).rows[0];
+          snapshot = await prepareStaySnapshot(client, snapshot, {
+            patientId: s.patientId, admission: episodeAdmission({ admission_date: admission, cycle_id: cycleId, patient_snapshot: snapshot }),
+            previous: previous?.patient_snapshot?.attendants,
+            previousAdmission: previous && episodeAdmission(previous),
+          });
+        }
 
         const stayRes = await client.query(
           `INSERT INTO stays (
@@ -796,12 +811,12 @@ export async function runFirebaseImport(options: ImportOptions): Promise<ImportS
             stayId,
             s.patientId,
             s.patientName || 'Patient',
-            JSON.stringify(s.patientSnapshot || {}),
+            JSON.stringify(snapshot),
             s.roomId,
             s.roomNumber || 'Room',
             s.roomType || 'general',
             // Preserve source identity; a placement timestamp is not a cycle.
-            s.cycleId != null ? String(s.cycleId) : s.patientSnapshot?.admissionDate != null ? String(s.patientSnapshot.admissionDate) : null,
+            cycleId,
             admission,
             duration,
             expected,

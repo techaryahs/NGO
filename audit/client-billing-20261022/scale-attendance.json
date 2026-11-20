@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-10-28T09:09:02.809Z",
+  "capturedAt": "2026-11-20T10:14:33.896Z",
   "counts": {
     "patients": 10000,
     "attendants": 10000,
@@ -7,7 +7,7 @@
     "stays": 20000,
     "attendance": 300000
   },
-  "seedMs": 15787.36,
+  "seedMs": 31216.36,
   "before": [
     {
       "Plan": {
@@ -18,14 +18,14 @@
         "Total Cost": 62413.46,
         "Plan Rows": 250000,
         "Plan Width": 187,
-        "Actual Startup Time": 187.185,
-        "Actual Total Time": 302.781,
+        "Actual Startup Time": 434.52,
+        "Actual Total Time": 724.832,
         "Actual Rows": 300000,
         "Actual Loops": 1,
         "Workers Planned": 2,
         "Workers Launched": 2,
-        "Shared Hit Blocks": 7382,
-        "Shared Read Blocks": 6,
+        "Shared Hit Blocks": 7386,
+        "Shared Read Blocks": 2,
         "Shared Dirtied Blocks": 0,
         "Shared Written Blocks": 0,
         "Local Hit Blocks": 0,
@@ -33,7 +33,7 @@
         "Local Dirtied Blocks": 0,
         "Local Written Blocks": 0,
         "Temp Read Blocks": 6801,
-        "Temp Written Blocks": 6817,
+        "Temp Written Blocks": 6815,
         "Plans": [
           {
             "Node Type": "Sort",
@@ -44,18 +44,18 @@
             "Total Cost": 32557.23,
             "Plan Rows": 125000,
             "Plan Width": 187,
-            "Actual Startup Time": 151.152,
-            "Actual Total Time": 175.528,
+            "Actual Startup Time": 345.08,
+            "Actual Total Time": 395.038,
             "Actual Rows": 100000,
             "Actual Loops": 3,
             "Sort Key": [
               "((attendance_date)::text) DESC"
             ],
             "Sort Method": "external merge",
-            "Sort Space Used": 26496,
+            "Sort Space Used": 19720,
             "Sort Space Type": "Disk",
-            "Shared Hit Blocks": 7382,
-            "Shared Read Blocks": 6,
+            "Shared Hit Blocks": 7386,
+            "Shared Read Blocks": 2,
             "Shared Dirtied Blocks": 0,
             "Shared Written Blocks": 0,
             "Local Hit Blocks": 0,
@@ -63,18 +63,18 @@
             "Local Dirtied Blocks": 0,
             "Local Written Blocks": 0,
             "Temp Read Blocks": 6801,
-            "Temp Written Blocks": 6817,
+            "Temp Written Blocks": 6815,
             "Workers": [
               {
                 "Worker Number": 0,
                 "Sort Method": "external merge",
-                "Sort Space Used": 13760,
+                "Sort Space Used": 16600,
                 "Sort Space Type": "Disk"
               },
               {
                 "Worker Number": 1,
                 "Sort Method": "external merge",
-                "Sort Space Used": 14152,
+                "Sort Space Used": 18088,
                 "Sort Space Type": "Disk"
               }
             ],
@@ -90,8 +90,8 @@
                 "Total Cost": 10126.5,
                 "Plan Rows": 125000,
                 "Plan Width": 187,
-                "Actual Startup Time": 0.021,
-                "Actual Total Time": 52.332,
+                "Actual Startup Time": 0.116,
+                "Actual Total Time": 113.766,
                 "Actual Rows": 100000,
                 "Actual Loops": 3,
                 "Filter": "((attendance_date >= '2026-01-01'::date) AND (attendance_date <= '2026-01-30'::date) AND ((kind)::text = 'attendance'::text))",
@@ -113,7 +113,7 @@
         ]
       },
       "Planning": {
-        "Shared Hit Blocks": 12,
+        "Shared Hit Blocks": 14,
         "Shared Read Blocks": 0,
         "Shared Dirtied Blocks": 0,
         "Shared Written Blocks": 0,
@@ -124,9 +124,9 @@
         "Temp Read Blocks": 0,
         "Temp Written Blocks": 0
       },
-      "Planning Time": 0.152,
+      "Planning Time": 1.276,
       "Triggers": [],
-      "Execution Time": 324.597
+      "Execution Time": 773.126
     }
   ],
   "after": [
@@ -143,16 +143,16 @@
         "Total Cost": 37749.74,
         "Plan Rows": 300000,
         "Plan Width": 191,
-        "Actual Startup Time": 0.015,
-        "Actual Total Time": 133.798,
+        "Actual Startup Time": 0.039,
+        "Actual Total Time": 297.153,
         "Actual Rows": 300000,
         "Actual Loops": 1,
         "Index Cond": "(((kind)::text = 'attendance'::text) AND (attendance_date >= '2026-01-01'::date) AND (attendance_date <= '2026-01-30'::date))",
         "Rows Removed by Index Recheck": 0,
-        "Shared Hit Blocks": 68255,
-        "Shared Read Blocks": 857,
+        "Shared Hit Blocks": 68175,
+        "Shared Read Blocks": 937,
         "Shared Dirtied Blocks": 0,
-        "Shared Written Blocks": 79,
+        "Shared Written Blocks": 0,
         "Local Hit Blocks": 0,
         "Local Read Blocks": 0,
         "Local Dirtied Blocks": 0,
@@ -172,9 +172,9 @@
         "Temp Read Blocks": 0,
         "Temp Written Blocks": 0
       },
-      "Planning Time": 0.168,
+      "Planning Time": 1.938,
       "Triggers": [],
-      "Execution Time": 148.404
+      "Execution Time": 325.41
     }
   ],
   "patientPlan": [
@@ -187,8 +187,8 @@
         "Total Cost": 120.45,
         "Plan Rows": 30,
         "Plan Width": 191,
-        "Actual Startup Time": 0.059,
-        "Actual Total Time": 0.06,
+        "Actual Startup Time": 0.087,
+        "Actual Total Time": 0.089,
         "Actual Rows": 30,
         "Actual Loops": 1,
         "Sort Key": [
@@ -219,8 +219,8 @@
             "Total Cost": 119.64,
             "Plan Rows": 30,
             "Plan Width": 191,
-            "Actual Startup Time": 0.019,
-            "Actual Total Time": 0.047,
+            "Actual Startup Time": 0.039,
+            "Actual Total Time": 0.074,
             "Actual Rows": 30,
             "Actual Loops": 1,
             "Recheck Cond": "((patient_id)::text = 'scale-p-1'::text)",
@@ -250,8 +250,8 @@
                 "Total Cost": 4.65,
                 "Plan Rows": 30,
                 "Plan Width": 0,
-                "Actual Startup Time": 0.011,
-                "Actual Total Time": 0.011,
+                "Actual Startup Time": 0.029,
+                "Actual Total Time": 0.029,
                 "Actual Rows": 30,
                 "Actual Loops": 1,
                 "Index Cond": "((patient_id)::text = 'scale-p-1'::text)",
@@ -282,18 +282,18 @@
         "Temp Read Blocks": 0,
         "Temp Written Blocks": 0
       },
-      "Planning Time": 0.111,
+      "Planning Time": 0.139,
       "Triggers": [],
-      "Execution Time": 0.084
+      "Execution Time": 0.119
     }
   ],
   "patientRequest": {
-    "durationMs": 2.88,
+    "durationMs": 3.07,
     "bytes": 5641,
     "records": 30
   },
   "monthRequest": {
-    "durationMs": 2477.48,
+    "durationMs": 5514.04,
     "bytes": 27234091,
     "records": 300000
   },

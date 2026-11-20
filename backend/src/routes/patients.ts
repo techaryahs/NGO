@@ -9,7 +9,7 @@ import { refreshRoomOccupancy } from '../db/occupancy.js';
 import { collectionPage, cursorDateSql, parseCollectionCursor } from '../pagination.js';
 import { createHash } from 'node:crypto';
 import { persistBilling, projectBilling, dayKey, nextDay, checkoutEnd } from '../services/billing.js';
-import { admissionRoster } from '../services/attendant_roster.js';
+import { prepareStaySnapshot } from '../services/attendant_roster.js';
 import { adoptPendingPhotos } from '../services/photo_staging.js';
 import { lobbyFloor } from '../services/placement.js';
 import { convergeAdmissionCycle } from '../services/admission_repair.js';
@@ -598,7 +598,7 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
             client,
             { ...stayItem, patientId, admissionDate: admissionDate.getTime() },
             user.id,
-            { priorRoster: [], attendants: body.attendants?.map((att: any, i: number) => ({ ...att, id: attendants[i].id })) }
+            body.attendants?.map((att: any, i: number) => ({ ...att, id: attendants[i].id }))
           );
           createdStayRows.push(stayRow);
         }
@@ -873,7 +873,7 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
           client,
           { ...stayItem, patientId, admissionDate: admissionDate.getTime() },
           user.id,
-          { priorRoster: [], attendants: body.attendants?.map((att: any, i: number) => ({ ...att, id: attendants[i].id })) }
+          body.attendants?.map((att: any, i: number) => ({ ...att, id: attendants[i].id }))
         );
         createdStayRows.push(stayRow);
       }
@@ -954,7 +954,7 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
             admissionDate: toEpochMs(patient.admission_date), photoRef: patient.photo_ref,
             attendants: attendants.map(a => ({ id: a.id, name: a.name, relation: a.relation })) },
           notes: 'Room transfer',
-        }, request.user!.id, { priorRoster: active.flatMap(stay => stay.patient_snapshot?.attendants ?? []) });
+        }, request.user!.id);
         await client.query('UPDATE patients SET exit_date=$2,billing_amount_override=NULL WHERE id=$1', [id, body.exitDate === undefined ? patient.exit_date : body.exitDate == null ? null : new Date(body.exitDate)]);
         for (const roomId of roomIds) await refreshRoomOccupancy(client, roomId);
       }
@@ -1027,7 +1027,7 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
         const attendants = (await client.query<RawAttendantRow>('SELECT * FROM patient_attendants WHERE patient_id=$1 ORDER BY id', [id])).rows;
         await insertStayWithClient(client, { id: body.requestId, patientId: id, roomId: body.roomId, roomNumber: body.roomNumber, roomType: body.roomType, bedId: body.bedId,
           admissionDate: admission.getTime(), durationDays: duration, expectedDischargeDate: admission.getTime() + duration * 86400000, cycleId: String(admission.getTime()), attendantCount: attendants.length,
-          attendantLabels: attendants.map(a => a.name), patientSnapshot: { rejoinFingerprint: fingerprint, admissionDate: admission.getTime(), plannedExitConfirmed: !body.exitDateUnconfirmed, registrationNumber: patient.registration_number, attendants: attendants.map(a => ({id:a.id,name:a.name,relation:a.relation})) }, notes: body.exitDateUnconfirmed ? 'Rejoined; planned exit unconfirmed' : 'Rejoined; planned exit confirmed' }, request.user!.id, { priorRoster: [] });
+          attendantLabels: attendants.map(a => a.name), patientSnapshot: { rejoinFingerprint: fingerprint, admissionDate: admission.getTime(), plannedExitConfirmed: !body.exitDateUnconfirmed, registrationNumber: patient.registration_number, attendants: attendants.map(a => ({id:a.id,name:a.name,relation:a.relation})) }, notes: body.exitDateUnconfirmed ? 'Rejoined; planned exit unconfirmed' : 'Rejoined; planned exit confirmed' }, request.user!.id);
         const current = (await client.query('SELECT * FROM patients WHERE id=$1', [id])).rows[0];
         await persistBilling(client, await projectBilling(client, current));
       }
@@ -1280,15 +1280,15 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
             const matches = previous.filter(p => p.name === person.name);
             return person.id == null && matches.length === 1 ? { ...person, id: matches[0].id } : person;
           });
-          const roster = admissionRoster(body.attendants.map((att: any, i: number) => ({ ...att, id: ids[i] })), resolved, updatedPatient.rows[0]);
-          // Retain the admission history of removed attendants. Their eligibility
-          // ends today; removing them must not erase already recorded attendance.
-          for (const person of resolved.filter((p: any) => !ids.includes(p.id))) {
-            roster.push({ ...person, endDate: person.endDate ?? dayKey(Date.now()) });
-          }
-          await client.query(`UPDATE stays SET patient_snapshot=jsonb_set(patient_snapshot,'{attendants}',$2::jsonb),
+          const snapshot = await prepareStaySnapshot(client, {
+            ...stay.patient_snapshot, attendants: body.attendants.map((att: any, i: number) => ({ ...att, id: ids[i] })),
+          }, {
+            patientId: id, admission: updatedPatient.rows[0].admission_date,
+            previousAdmission: existing.rows[0].admission_date, previous: resolved, endRemoved: true,
+          });
+          await client.query(`UPDATE stays SET patient_snapshot=$2::jsonb,
             attendant_count=$3,attendant_labels=$4::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=$1`,
-            [stay.id, JSON.stringify(roster), countedRooms.has(stay.room_id) ? 0 : attendants.length, JSON.stringify(attendants.map(a => a.relation ? `${a.name} (${a.relation})` : a.name))]);
+            [stay.id, JSON.stringify(snapshot), countedRooms.has(stay.room_id) ? 0 : attendants.length, JSON.stringify(attendants.map(a => a.relation ? `${a.name} (${a.relation})` : a.name))]);
           countedRooms.add(stay.room_id);
         }
         for (const room of rooms) await refreshRoomOccupancy(client, room.id);
@@ -1303,8 +1303,9 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
       const newestAnchor = (await client.query(`SELECT cycle_id FROM stays WHERE patient_id=$1
         AND cycle_id=trunc(extract(epoch FROM admission_date)*1000)::bigint::text
         ORDER BY admission_date DESC,created_at DESC,id DESC LIMIT 1`, [id])).rows[0];
-      if (newestAnchor && newestAnchor.cycle_id !== String(new Date(updatedPatient.rows[0].admission_date).getTime())) {
-        const convergence = await convergeAdmissionCycle(client, id, fastify.log);
+      if (registrationChanged || newestAnchor && newestAnchor.cycle_id !== String(new Date(updatedPatient.rows[0].admission_date).getTime())) {
+        const priorCycle = registrationChanged ? String(new Date(existing.rows[0].admission_date).getTime()) : undefined;
+        const convergence = await convergeAdmissionCycle(client, id, fastify.log, priorCycle);
         if (convergence.outcome === 'skipped' && registrationChanged) {
           let blocker: string;
           if (convergence.reason === 'target_cycle_exists') {

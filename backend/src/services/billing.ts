@@ -314,16 +314,16 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
                     const legacy = uniqueName ? marks.get(person.name) ?? marks.get(safeName(person.name ?? '')) : undefined;
                     const mark = (person.id != null || uniqueName ? marks.get(key) : undefined) ?? legacy ?? 'Pending';
                     known.add(person.name); known.add(safeName(person.name ?? ''));
-                    if (!eligibleAttendant(person, d)) continue;
                     if (mark === 'Present') attendantCount++;
-                    if (!['Present', 'Absent'].includes(mark)) unresolved.push({ day: d, kind: 'attendant_attendance', attendantId: key });
+                    if (!['Present', 'Absent'].includes(mark) && eligibleAttendant(person, d))
+                        unresolved.push({ day: d, kind: 'attendant_attendance', attendantId: key });
                 }
                 // Retain historical attendants no longer in the current roster.
                 for (const [key, mark] of marks) if (!known.has(key)) {
                     const associated = segments.flatMap(s => s.patient_snapshot?.attendants ?? []).filter((p: any) => p.id === key);
-                    if (associated.length && !associated.some((p: any) => eligibleAttendant(p, d))) continue;
                     if (mark === 'Present') attendantCount++;
-                    else if (mark !== 'Absent') unresolved.push({ day: d, kind: 'attendant_attendance', attendantId: key });
+                    else if (mark !== 'Absent' && (!associated.length || associated.some((p: any) => eligibleAttendant(p, d))))
+                        unresolved.push({ day: d, kind: 'attendant_attendance', attendantId: key });
                 }
                 return { attendantCount, unresolved };
                 };

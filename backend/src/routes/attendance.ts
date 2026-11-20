@@ -3,15 +3,14 @@ import { getClient, query } from '../db/index.js';
 import { authenticate } from '../middleware/auth.js';
 import { z } from 'zod';
 import { httpError } from '../validation.js';
-import { eligibleAttendant } from '../services/attendant_roster.js';
-import { dayKey } from '../services/billing.js';
+import { eligibleAttendant, episodeAdmissions, snapshotCycle } from '../services/attendant_roster.js';
 
 async function validateAssociation(client: any, patientId: string, date: string, payload: Record<string, any>) {
   const stays = (await client.query("SELECT patient_snapshot,cycle_id,admission_date FROM stays WHERE patient_id=$1 AND status<>'cancelled' ORDER BY admission_date DESC,id", [patientId])).rows;
-  const cycleStart = (stay: any) => dayKey(/^\d+$/.test(stay.cycle_id ?? '') ? Number(stay.cycle_id) : stay.patient_snapshot?.admissionDate ?? stay.admission_date);
-  const cycles = [...new Set<string>(stays.map(cycleStart))].sort();
-  const cycle = cycles.filter(start => start <= date).at(-1) ?? cycles[0];
-  const people = [...new Map([...stays].reverse().filter((stay: any) => cycleStart(stay) === cycle)
+  const starts = episodeAdmissions(stays);
+  const days = [...new Set(starts.values())].sort();
+  const day = days.filter(start => start <= date).at(-1) ?? days[0];
+  const people = [...new Map([...stays].reverse().filter((stay: any) => starts.get(snapshotCycle(stay)) === day)
     .flatMap((stay: any) => stay.patient_snapshot?.attendants ?? []).map((person: any) => [person.id ?? person.name, person])).values()] as any[];
   const marks = payload.attendantId || payload.attendantName
     ? [[payload.attendantId ?? payload.attendantName, payload]] : Object.entries(payload);

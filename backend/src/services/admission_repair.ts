@@ -1,5 +1,6 @@
 import { getClient, query } from '../db/index.js';
 import { stayCycle } from './billing.js';
+import { prepareStaySnapshot } from './attendant_roster.js';
 
 type RepairLogger = {
   info: (data: any, message: string) => void;
@@ -24,19 +25,23 @@ export type AdmissionConvergenceResult =
 
 /** Caller owns the transaction. Lock order: patient, stays, payments. */
 export async function convergeAdmissionCycle(
-  client: Awaited<ReturnType<typeof getClient>>, patientId: string, log: RepairLogger,
+  client: Awaited<ReturnType<typeof getClient>>, patientId: string, log: RepairLogger, priorCycle?: string,
 ): Promise<AdmissionConvergenceResult> {
   const patient = (await client.query('SELECT * FROM patients WHERE id=$1 FOR UPDATE', [patientId])).rows[0];
   if (!patient) return { outcome: 'already-coherent' };
   const stays = (await client.query('SELECT * FROM stays WHERE patient_id=$1 ORDER BY admission_date,id FOR UPDATE', [patientId])).rows;
-  const latest = (await client.query(`SELECT admission_date,cycle_id FROM stays WHERE patient_id=$1
+  const newAdmission = new Date(patient.admission_date).getTime();
+  // The stay editor can save the placement date before saving registration.
+  const editedAnchor = priorCycle && stays.find(stay => stay.cycle_id === priorCycle &&
+    String(stay.patient_snapshot?.admissionDate) === priorCycle &&
+    new Date(stay.admission_date).getTime() === newAdmission);
+  const latest = editedAnchor || (await client.query(`SELECT admission_date,cycle_id FROM stays WHERE patient_id=$1
     AND cycle_id=trunc(extract(epoch FROM admission_date)*1000)::bigint::text
     ORDER BY admission_date DESC,created_at DESC,id DESC LIMIT 1 FOR UPDATE`, [patientId])).rows[0];
-  const newAdmission = new Date(patient.admission_date).getTime();
   const toCycle = String(newAdmission);
   if (!latest || latest.cycle_id === toCycle) return { outcome: 'already-coherent' };
   const fromCycle = latest.cycle_id as string;
-  const oldAdmission = new Date(latest.admission_date).getTime();
+  const oldAdmission = Number(fromCycle);
   const cycleStays = stays.filter(s => stayCycle(s, patient) === fromCycle);
   const payments = (await client.query('SELECT * FROM payments WHERE patient_id=$1 FOR UPDATE', [patientId])).rows;
   const corrections = (await client.query('SELECT id FROM billing_corrections WHERE patient_id=$1 AND cycle_id=$2', [patientId, fromCycle])).rowCount;
@@ -55,7 +60,9 @@ export async function convergeAdmissionCycle(
     return { outcome: 'skipped', reason, fromCycle, toCycle, ...(reason === 'target_cycle_exists' ? { target } : {}) };
   }
   for (const stay of cycleStays) {
-    const snapshot = { ...stay.patient_snapshot, admissionDate: newAdmission };
+    const snapshot = await prepareStaySnapshot(client, { ...stay.patient_snapshot, admissionDate: newAdmission }, {
+      patientId, admission: newAdmission, previousAdmission: oldAdmission, previous: stay.patient_snapshot?.attendants,
+    });
     if (snapshot.billingSummary) snapshot.billingSummary = { ...snapshot.billingSummary, admissionId: toCycle,
       ...(Object.hasOwn(snapshot.billingSummary, 'cycleId') ? { cycleId: toCycle } : {}) };
     const billing = { ...stay.billing_summary, admissionId: toCycle, cycleId: toCycle };
@@ -170,7 +177,9 @@ export async function repairAdmissions(log: RepairLogger) {
         continue;
       }
       for (const stay of cycleStays) {
-        const snapshot = { ...stay.patient_snapshot, admissionDate: newAdmission };
+        const snapshot = await prepareStaySnapshot(client, { ...stay.patient_snapshot, admissionDate: newAdmission }, {
+          patientId: id, admission: newAdmission, previousAdmission: oldAdmission, previous: stay.patient_snapshot?.attendants,
+        });
         if (snapshot.billingSummary) snapshot.billingSummary = { ...snapshot.billingSummary, admissionId: newCycle,
           ...(Object.hasOwn(snapshot.billingSummary, 'cycleId') ? { cycleId: newCycle } : {}) };
         const billing = { ...stay.billing_summary, admissionId: newCycle, cycleId: newCycle };

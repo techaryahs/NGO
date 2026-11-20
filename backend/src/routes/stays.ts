@@ -1,4 +1,4 @@
-import { admissionRoster } from '../services/attendant_roster.js';
+import { episodeAdmission, prepareStaySnapshot } from '../services/attendant_roster.js';
 import { lobbyFloor } from '../services/placement.js';
 import { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { getClient, query } from '../db/index.js';
@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { httpError } from '../validation.js';
 import { refreshRoomOccupancy } from '../db/occupancy.js';
 import { z } from 'zod';
-import { approvedPricing, newStayIdentity, persistBilling, projectBilling, quoteStayExtension, stayCycle } from '../services/billing.js';
+import { approvedPricing, dayKey, newStayIdentity, persistBilling, projectBilling, quoteStayExtension, stayCycle } from '../services/billing.js';
 import { finalizeDischarge } from '../services/discharge.js';
 
 export interface RawStayRow {
@@ -95,17 +95,7 @@ export function formatStay(row: RawStayRow) {
   };
 }
 
-/** Resolve the episode snapshot at the caller, before entering the stay writer. */
-async function continuingRoster(client: Awaited<ReturnType<typeof getClient>>, patientId: string): Promise<any[]> {
-  const patient = (await client.query('SELECT * FROM patients WHERE id=$1 FOR UPDATE', [patientId])).rows[0];
-  if (!patient) return [];
-  const prior = (await client.query(`SELECT patient_snapshot FROM stays WHERE patient_id=$1 AND cycle_id=$2
-    ORDER BY admission_date DESC,created_at DESC,id DESC LIMIT 1`,
-    [patientId, String(new Date(patient.admission_date).getTime())])).rows[0];
-  return prior?.patient_snapshot?.attendants ?? [];
-}
-
-export async function insertStayWithClient(client: Awaited<ReturnType<typeof getClient>>, rawBody: Record<string, any>, userId: string, options: { priorRoster: any[]; attendants?: any[] }): Promise<RawStayRow> {
+export async function insertStayWithClient(client: Awaited<ReturnType<typeof getClient>>, rawBody: Record<string, any>, userId: string, requestedAttendants = rawBody.patientSnapshot?.attendants): Promise<RawStayRow> {
   const body = { ...rawBody };
   const stayId = body.id || `s_${randomUUID()}`;
 
@@ -116,7 +106,7 @@ export async function insertStayWithClient(client: Awaited<ReturnType<typeof get
   const identity = newStayIdentity(patient, body);
   // A persisted stay establishes a cycle even after completion (room transfers
   // can have a gap with no active placement). Only its first stay is an anchor.
-  const cycleStays = (await client.query('SELECT * FROM stays WHERE patient_id=$1', [body.patientId])).rows;
+  const cycleStays = (await client.query('SELECT * FROM stays WHERE patient_id=$1 ORDER BY admission_date DESC,created_at DESC,id DESC', [body.patientId])).rows;
   if (!cycleStays.some(s => stayCycle(s, patient) === identity.cycleId)) {
     const registration = patient.registration_date == null ? new Date(NaN) : new Date(patient.registration_date);
     if (!Number.isFinite(registration.getTime())) throw httpError(400, 'Update the registration date before creating an admission stay');
@@ -175,8 +165,16 @@ export async function insertStayWithClient(client: Awaited<ReturnType<typeof get
   if (active && patient.status === 'discharged') throw httpError(409, 'Create a new admission through the rejoin workflow');
   if (active && (await client.query("SELECT id FROM stays WHERE patient_id=$1 AND status='active' AND room_id<>$2", [body.patientId, body.roomId])).rowCount) throw httpError(409, 'Complete the current room placement before moving rooms');
   if (active && ['maintenance','cleaning','unavailable'].includes(room.status)) throw httpError(409, 'Room is unavailable');
-  if (active && (room.room_type === 'private' || room.room_type === 'lobby') && (await client.query("SELECT id FROM stays WHERE room_id=$1 AND status='active' AND patient_id<>$2", [body.roomId, body.patientId])).rowCount) {
-    throw httpError(409, room.room_type === 'lobby' ? 'Lobby slot is occupied' : 'Private room is occupied');
+  if (active && room.room_type === 'lobby' && (await client.query("SELECT id FROM stays WHERE room_id=$1 AND status='active' AND patient_id<>$2", [body.roomId, body.patientId])).rowCount) {
+    throw httpError(409, 'Lobby slot is occupied');
+  }
+  if (active && room.room_type === 'private') {
+    const { rows: [capacity] } = await client.query<{ full: boolean }>(
+      `SELECT count(*) >= GREATEST((SELECT count(*) FROM room_beds WHERE room_id=$1), 1) AS full
+       FROM stays WHERE room_id=$1 AND status='active' AND patient_id<>$2`,
+      [body.roomId, body.patientId],
+    );
+    if (capacity.full) throw httpError(409, 'Private room is full');
   }
   if (active && !body.bedId && (await client.query('SELECT id FROM room_beds WHERE room_id=$1', [body.roomId])).rowCount) throw httpError(400, 'bedId is required for rooms with beds');
   if (body.bedId) {
@@ -188,13 +186,23 @@ export async function insertStayWithClient(client: Awaited<ReturnType<typeof get
   body.roomNumber = room.room_number;
   body.roomType = room.room_type;
   const attendants = (await client.query('SELECT id,name,relation FROM patient_attendants WHERE patient_id=$1 ORDER BY id', [body.patientId])).rows;
+  const preceding = cycleStays.filter(stay => stayCycle(stay, patient) === identity.cycleId);
+  const previous = [...new Map(preceding.reverse().flatMap(stay =>
+    (Array.isArray(stay.patient_snapshot?.attendants) ? stay.patient_snapshot.attendants : [])
+      .map((person: any) => [person.id ?? person.name, person] as const))).values()];
   const people = (active ? attendants : body.patientSnapshot?.attendants ?? attendants).map((person: any) => {
-    const requested = options.attendants?.find(p => p.id === person.id);
-    return { ...person, ...(requested && Object.hasOwn(requested, 'startDate') ? { startDate: requested.startDate } : {}) };
+    const requested = Array.isArray(requestedAttendants) ? requestedAttendants.find(p => p.id === person.id) : undefined;
+    return { ...person, ...(requested && Object.hasOwn(requested, 'startDate') ? { startDate: requested.startDate } : {}),
+      ...(requested && Object.hasOwn(requested, 'endDate') ? { endDate: requested.endDate } : {}) };
   });
-  const roster = admissionRoster(people, options.priorRoster, patient);
-  body.patientSnapshot = { ...body.patientSnapshot, admissionDate: identity.snapshotAdmission,
-    attendants: roster };
+  body.patientSnapshot = await prepareStaySnapshot(client, {
+    ...body.patientSnapshot, admissionDate: identity.snapshotAdmission, attendants: people,
+  }, {
+    patientId: body.patientId,
+    admission: episodeAdmission({ admission_date: admissionDate, cycle_id: identity.cycleId }),
+    discharge: active ? undefined : patient.discharge_date,
+    previous,
+  });
   body.cycleId = identity.cycleId;
   if (active) body.billingSummary = { ...body.billingSummary, pricing: approvedPricing({}) };
   const res = await client.query<RawStayRow>(
@@ -351,7 +359,7 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
     const client = await getClient();
     try {
       await client.query('BEGIN');
-      const created = await insertStayWithClient(client, body, user.id, { priorRoster: await continuingRoster(client, body.patientId), attendants: body.patientSnapshot?.attendants });
+      const created = await insertStayWithClient(client, body, user.id);
       const patient = (await client.query('SELECT * FROM patients WHERE id=$1', [created.patient_id])).rows[0];
       const projection = await persistBilling(client, await projectBilling(client, patient));
       await client.query('COMMIT');
@@ -373,7 +381,7 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
       await client.query('SELECT id FROM rooms WHERE id=ANY($1::varchar[]) ORDER BY id FOR UPDATE', [body.stays.map(s => s.roomId)]);
       const created: ReturnType<typeof formatStay>[] = [];
       for (const item of body.stays) {
-        const row = await insertStayWithClient(client, item, user.id, { priorRoster: await continuingRoster(client, item.patientId), attendants: item.patientSnapshot?.attendants });
+        const row = await insertStayWithClient(client, item, user.id);
         created.push(formatStay(row));
       }
       for (const patientId of [...new Set(body.stays.map(s => s.patientId))]) {
@@ -442,6 +450,24 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
       [old.patient_id, stayCycle(old, patient)])).rowCount)
       throw httpError(409, 'A fixed stay total cannot replace an admission with date corrections');
 
+    const editedAdmission = body.admissionDate == null ? new Date(old.admission_date) : new Date(body.admissionDate);
+    if (!Number.isFinite(editedAdmission.getTime())) throw httpError(400, 'Invalid stay admission date');
+    const changedAdmission = editedAdmission.getTime() !== new Date(old.admission_date).getTime();
+    const sentAttendants = body.patientSnapshot?.attendants;
+    let snapshot;
+    if (changedAdmission || Array.isArray(sentAttendants)) {
+      const previous = Array.isArray(old.patient_snapshot?.attendants) ? old.patient_snapshot.attendants : [];
+      const people = Array.isArray(sentAttendants)
+        ? [...previous.filter((person: any) => !sentAttendants.some(sent => sent.id != null && sent.id === person.id)), ...sentAttendants]
+        : previous;
+      snapshot = await prepareStaySnapshot(client, { ...old.patient_snapshot, attendants: people }, {
+        patientId: old.patient_id,
+        admission: episodeAdmission({ ...old, admission_date: editedAdmission }),
+        previousAdmission: episodeAdmission(old),
+        discharge: old.completed_at,
+        previous,
+      });
+    }
     body = { ...formatStay(old), ...body };
     if (body.status === 'completed' && body.completedAt == null) body.completedAt = Date.now();
 
@@ -470,6 +496,8 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
         bed_label = $22,
         notes = $23,
         long_stay_daily_rate = $24,
+        admission_date = $25,
+        patient_snapshot = COALESCE($26::jsonb, patient_snapshot),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $1
       RETURNING *`,
@@ -498,6 +526,8 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
         body.bedLabel || null,
         body.notes || null,
         body.longStayDailyRate ?? null,
+        editedAdmission,
+        snapshot == null ? null : JSON.stringify(snapshot),
       ]
     );
 
@@ -537,13 +567,24 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
       await client.query('BEGIN');
       const original = (await client.query<RawStayRow>('SELECT * FROM stays WHERE id=$1', [id])).rows[0];
       if (!original) throw httpError(404, 'Stay not found');
-      await client.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE', [original.patient_id]);
+      const patient = (await client.query('SELECT * FROM patients WHERE id=$1 FOR UPDATE', [original.patient_id])).rows[0];
       await client.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE', [original.room_id]);
       const existing = (await client.query<RawStayRow>('SELECT * FROM stays WHERE id=$1 FOR UPDATE', [id])).rows[0];
       if (!existing) {
         await client.query('ROLLBACK');
         return reply.status(404).send({ error: 'NotFound', message: `Stay '${id}' not found` });
       }
+      const cycle = stayCycle(existing, patient);
+      if (patient.admission_balances?.[cycle]?.finalized === true) throw httpError(409, 'Cannot delete a stay with a finalized cycle balance');
+      const windowEnd = existing.completed_at ?? (existing.status === 'active'
+        ? new Date(Math.max(new Date(existing.expected_discharge_date).getTime(), Date.now()))
+        : existing.updated_at);
+      const attendance = await client.query(`SELECT 1 FROM attendance_records WHERE patient_id=$1
+        AND kind IN ('attendance','attendant_attendance') AND attendance_date BETWEEN $2::date AND $3::date LIMIT 1`,
+      [existing.patient_id, dayKey(existing.admission_date), dayKey(windowEnd)]);
+      if (attendance.rowCount) throw httpError(409, 'Cannot delete a stay with attendance records in its window');
+      const payments = await client.query('SELECT 1 FROM payments WHERE patient_id=$1 AND cycle_id=$2 LIMIT 1', [existing.patient_id, cycle]);
+      if (payments.rowCount) throw httpError(409, 'Cannot delete a stay with payments on its cycle');
       await client.query("UPDATE room_beds SET status='available',current_patient_id=NULL,current_stay_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE current_stay_id=$1", [id]);
       await client.query('DELETE FROM stays WHERE id=$1', [id]);
       if (existing.status === 'active') {

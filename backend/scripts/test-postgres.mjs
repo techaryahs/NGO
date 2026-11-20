@@ -10,6 +10,8 @@ import pg from 'pg';
 
 const backend = fileURLToPath(new URL('../', import.meta.url));
 const suites = [
+  ['attendant_stamp', 'RUN_PG_INTEGRATION', 'workflows'],
+  ['private_room_capacity', 'RUN_PG_INTEGRATION', 'workflows'],
   ['workflows', 'RUN_PG_INTEGRATION'],
   ['modules', 'AUDIT_DATABASE_TESTS'],
   ['importer', 'RUN_IMPORTER_DB_TESTS'],
