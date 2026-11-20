@@ -283,7 +283,6 @@ class PatientRoomDropdown extends StatelessWidget {
   final ValueChanged<RoomModel?>? onChanged;
   final bool Function(RoomModel room)? isRoomEnabled;
   final Widget Function(RoomModel room, bool enabled)? itemBuilder;
-  final Set<String> selectedBedIds;
   final String hint;
 
   const PatientRoomDropdown({
@@ -294,7 +293,6 @@ class PatientRoomDropdown extends StatelessWidget {
     this.onChanged,
     this.isRoomEnabled,
     this.itemBuilder,
-    this.selectedBedIds = const <String>{},
     this.hint = 'Select room',
   });
 
@@ -370,12 +368,7 @@ class PatientRoomDropdown extends StatelessWidget {
           ),
           items: rooms.map((room) {
             final enabled = isRoomEnabled?.call(room) ?? true;
-            final availableBeds = BedHelper.selectableAvailableBeds(
-              room,
-              selectedBedIds: room.id == selectedRoom?.id
-                  ? selectedBedIds
-                  : const <String>{},
-            ).length;
+            final availableBeds = room.actualAvailableBeds;
             final defaultItem = Text(
               '${room.roomIdentifier} - $availableBeds ${availableBeds == 1 ? 'bed' : 'beds'} available',
               style: TextStyle(
@@ -419,6 +412,7 @@ class PatientBedSelection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final labels = BedHelper.pickerLabels(beds, roomIdentifier: roomIdentifier);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -474,85 +468,55 @@ class PatientBedSelection extends StatelessWidget {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children:
-                    (isPrivateRoom
-                            ? beds
-                            : beds.fold<List<BedModel>>([], (result, bed) {
-                                final displayName = BedHelper.getBedDisplayName(
-                                  bed.bedLabel,
-                                  roomIdentifier: roomIdentifier,
-                                );
+                children: beds.map((bed) {
+                  final isSelected =
+                      selectedBeds.isNotEmpty &&
+                      selectedBeds.first.id == bed.id;
+                  return FilterChip(
+                    label: Text(labels[bed.id]!),
+                    selected: isSelected,
+                    onSelected: (selected) {
+                      if (isPrivateRoom) {
+                        // One patient occupies one private-room bed. Private
+                        // rooms are configured with two beds, so a second
+                        // patient can use the remaining available bed.
+                        if (selected) {
+                          onChanged?.call([bed]);
+                        } else {
+                          onChanged?.call([]);
+                        }
+                        return;
+                      }
 
-                                final alreadyExists = result.any(
-                                  (existing) =>
-                                      BedHelper.getBedDisplayName(
-                                        existing.bedLabel,
-                                        roomIdentifier: roomIdentifier,
-                                      ) ==
-                                      displayName,
-                                );
-
-                                if (!alreadyExists) {
-                                  result.add(bed);
-                                }
-
-                                return result;
-                              }))
-                        .map((bed) {
-                          final isSelected =
-                              selectedBeds.isNotEmpty &&
-                              selectedBeds.first.id == bed.id;
-                          return FilterChip(
-                            label: Text(
-                              BedHelper.getBedDisplayName(
-                                bed.bedLabel.toString().trim(),
-                                roomIdentifier: roomIdentifier,
-                              ),
-                            ),
-                            selected: isSelected,
-                            onSelected: (selected) {
-                              if (isPrivateRoom) {
-                                // One patient occupies one private-room bed. Private
-                                // rooms are configured with two beds, so a second
-                                // patient can use the remaining available bed.
-                                if (selected) {
-                                  onChanged?.call([bed]);
-                                } else {
-                                  onChanged?.call([]);
-                                }
-                                return;
-                              }
-
-                              // General/Public room = only ONE grouped bed allowed
-                              if (selected) {
-                                onChanged?.call([bed]);
-                              } else {
-                                onChanged?.call([]);
-                              }
-                            },
-                            backgroundColor: const Color(0xFFF4F9F0),
-                            selectedColor: const Color(0xFF3B6D11),
-                            checkmarkColor: Colors.white,
-                            labelStyle: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              color: isSelected
-                                  ? Colors.white
-                                  : const Color(0xFF27500A),
-                            ),
-                            side: BorderSide(
-                              color: isSelected
-                                  ? const Color(0xFF3B6D11)
-                                  : const Color(0xFFC0DD97),
-                              width: 1,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                          );
-                        })
-                        .toList(),
+                      // General/Public room: one bed per patient.
+                      if (selected) {
+                        onChanged?.call([bed]);
+                      } else {
+                        onChanged?.call([]);
+                      }
+                    },
+                    backgroundColor: const Color(0xFFF4F9F0),
+                    selectedColor: const Color(0xFF3B6D11),
+                    checkmarkColor: Colors.white,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: isSelected
+                          ? Colors.white
+                          : const Color(0xFF27500A),
+                    ),
+                    side: BorderSide(
+                      color: isSelected
+                          ? const Color(0xFF3B6D11)
+                          : const Color(0xFFC0DD97),
+                      width: 1,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                  );
+                }).toList(),
               ),
               const SizedBox(height: 8),
               Container(

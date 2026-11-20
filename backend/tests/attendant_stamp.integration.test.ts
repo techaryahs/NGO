@@ -23,11 +23,12 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
   const createdOn = (id: string, date: string) => query('UPDATE patient_attendants SET created_at=$2 WHERE id=$1', [id, date]);
   const logger = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
 
-  async function create(admission: number, attendants = [helper], id = patientId, stayId = 'stamp-stay') {
+  async function create(admission: number, attendants = [helper], id = patientId, stayId = 'stamp-stay',
+    placement?: { roomId: string; roomNumber: string; roomType: string; bedId: string }) {
     const response = await send('POST', '/patients/register', { id, fullName: 'Synthetic Episode',
       dateOfBirth: '1990-01-01', gender: 'Other', contactNumber: '000', emergencyContact: '000',
       emergencyContactName: 'Synthetic', medicalCondition: 'Synthetic', registrationDate: admission, attendants,
-      stays: [{ id: stayId, roomId: `lobby:${stayId}`, roomNumber: stayId, roomType: 'lobby', durationDays: 14 }] });
+      stays: [{ id: stayId, ...(placement ?? { roomId: `lobby:${stayId}`, roomNumber: stayId, roomType: 'lobby' }), durationDays: 14 }] });
     expect(response.statusCode, response.body).toBe(201);
   }
 
@@ -150,26 +151,34 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
   });
 
   it.each(['finalized cycle balance', 'attendance', 'attendant_attendance', 'payments', 'empty'])(
-    'S6 stay deletion guards %s', async condition => {
-      await create(at(9));
+    'S6 admin stay deletion (%s)', async condition => {
+      const finalized = condition === 'finalized cycle balance';
+      const readBed = async () => (await query('SELECT status,current_patient_id,current_stay_id FROM room_beds WHERE id=$1',
+        ['stamp-bed'])).rows[0];
+      if (finalized) {
+        const room = await send('POST', '/rooms', { id: 'stamp-room', roomNumber: 'stamp-room', roomType: 'general',
+          beds: [{ id: 'stamp-bed', bedLabel: '1' }] });
+        expect(room.statusCode, room.body).toBe(201);
+        await create(at(9), [helper], patientId, 'stamp-stay', {
+          roomId: 'stamp-room', roomNumber: 'stamp-room', roomType: 'general', bedId: 'stamp-bed',
+        });
+        expect(await readBed()).toEqual({ status: 'occupied', current_patient_id: patientId, current_stay_id: 'stamp-stay' });
+      } else {
+        await create(at(9));
+      }
       const cycle = String(at(9));
-      if (condition === 'finalized cycle balance') await query('UPDATE patients SET admission_balances=$2 WHERE id=$1',
+      if (finalized) await query('UPDATE patients SET admission_balances=$2 WHERE id=$1',
         [patientId, { [cycle]: { finalized: true } }]);
-      if (condition.endsWith('attendance')) await record('2026-11-10', condition, { status: 'Unmarked' });
+      if (condition === 'attendance') await record('2026-11-10', condition, { status: 'Present' });
+      if (condition === 'attendant_attendance') await record('2026-11-10', condition, { [helper.id]: { status: 'Present' } });
       if (condition === 'payments') await query(
         "INSERT INTO payments(id,patient_id,cycle_id,amount,payment_date) VALUES('stamp-payment',$1,$2,100,'2026-11-01')",
         [patientId, cycle]);
       if (condition === 'empty') await record('2026-11-08', 'attendance', { status: 'Present' });
-      const before = { stay: await stay(), patient: await patient() };
       const response = await send('DELETE', stayPath);
-      if (condition === 'empty') {
-        expect(response.statusCode, response.body).toBe(200);
-        expect(await stay()).toBeUndefined();
-      } else {
-        expect(response.statusCode, response.body).toBe(409);
-        expect(response.json().message).toContain(condition.endsWith('attendance') ? 'attendance records' : condition);
-        expect({ stay: await stay(), patient: await patient() }).toEqual(before);
-      }
+      expect(response.statusCode, response.body).toBe(200);
+      expect(await stay()).toBeUndefined();
+      if (finalized) expect(await readBed()).toEqual({ status: 'available', current_patient_id: null, current_stay_id: null });
     },
   );
 
@@ -200,8 +209,7 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
       payload: { [helper.id]: { attendantId: helper.id, status: 'Present' } } });
     expect(mark.statusCode, mark.body).toBe(200);
     const removed = await send('DELETE', stayPath);
-    expect(removed.statusCode, removed.body).toBe(409);
-    expect(removed.json().message).toContain('finalized cycle balance');
-    expect(await stay()).toBeDefined();
+    expect(removed.statusCode, removed.body).toBe(200);
+    expect(await stay()).toBeUndefined();
   });
 });

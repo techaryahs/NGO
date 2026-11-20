@@ -1830,9 +1830,6 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
                                                     )
                                                     .toList(),
                                           selectedRoom: _selectedRoom,
-                                          selectedBedIds: _selectedBeds
-                                              .map((bed) => bed.id)
-                                              .toSet(),
                                           hint: _selectedFloor == null
                                               ? 'Select floor first'
                                               : _selectedLobby != null

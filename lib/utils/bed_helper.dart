@@ -170,41 +170,44 @@ class BedHelper {
     return raw;
   }
 
-  /// Returns one selectable record per displayed/grouped bed. A grouped bed
-  /// is available only when every underlying record in that group is free.
+  /// Returns individually available beds and the patient's retained selections.
   static List<BedModel> selectableAvailableBeds(
     RoomModel room, {
     Set<String> selectedBedIds = const {},
   }) {
-    // A private room is strictly single-occupancy. If any bed is occupied by
-    // another patient, no beds in this room are selectable for a new admission.
-    if (room.isPrivate) {
-      final occupiedByOther = room.beds.any(
-        (b) => !b.isAvailable && !selectedBedIds.contains(b.id),
-      );
-      if (occupiedByOther) {
-        return const [];
-      }
-    }
+    return room.beds.where((bed) {
+      return bed.isAvailable ||
+          (!bed.isMaintenance && selectedBedIds.contains(bed.id));
+    }).toList();
+  }
 
+  /// Keeps paired display names while distinguishing beds in the same picker.
+  static Map<String, String> pickerLabels(
+    List<BedModel> beds, {
+    String? roomIdentifier,
+  }) {
     final groups = <String, List<BedModel>>{};
-    for (final bed in room.beds) {
+    for (final bed in beds) {
       final label = getBedDisplayName(
         bed.bedLabel,
-        roomIdentifier: room.roomIdentifier,
+        roomIdentifier: roomIdentifier,
       );
       groups.putIfAbsent(label, () => []).add(bed);
     }
 
-    final result = <BedModel>[];
-    for (final group in groups.values) {
-      final selected = group.where((bed) => selectedBedIds.contains(bed.id));
-      if (selected.isNotEmpty) {
-        result.add(selected.first);
-      } else if (group.every((bed) => bed.isAvailable)) {
-        result.add(group.first);
+    final labels = <String, String>{};
+    for (final entry in groups.entries) {
+      final group = entry.value;
+      final distinctLabels = group.map((bed) => bed.bedLabel.trim()).toSet();
+      for (final bed in group) {
+        final detail = distinctLabels.length == group.length
+            ? bed.bedLabel.trim()
+            : bed.id;
+        labels[bed.id] = group.length == 1
+            ? entry.key
+            : '${entry.key} ($detail)';
       }
     }
-    return result;
+    return labels;
   }
 }

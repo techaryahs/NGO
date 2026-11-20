@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { httpError } from '../validation.js';
 import { refreshRoomOccupancy } from '../db/occupancy.js';
 import { z } from 'zod';
-import { approvedPricing, dayKey, newStayIdentity, persistBilling, projectBilling, quoteStayExtension, stayCycle } from '../services/billing.js';
+import { approvedPricing, newStayIdentity, persistBilling, projectBilling, quoteStayExtension, stayCycle } from '../services/billing.js';
 import { finalizeDischarge } from '../services/discharge.js';
 
 export interface RawStayRow {
@@ -567,24 +567,13 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
       await client.query('BEGIN');
       const original = (await client.query<RawStayRow>('SELECT * FROM stays WHERE id=$1', [id])).rows[0];
       if (!original) throw httpError(404, 'Stay not found');
-      const patient = (await client.query('SELECT * FROM patients WHERE id=$1 FOR UPDATE', [original.patient_id])).rows[0];
+      await client.query('SELECT * FROM patients WHERE id=$1 FOR UPDATE', [original.patient_id]);
       await client.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE', [original.room_id]);
       const existing = (await client.query<RawStayRow>('SELECT * FROM stays WHERE id=$1 FOR UPDATE', [id])).rows[0];
       if (!existing) {
         await client.query('ROLLBACK');
         return reply.status(404).send({ error: 'NotFound', message: `Stay '${id}' not found` });
       }
-      const cycle = stayCycle(existing, patient);
-      if (patient.admission_balances?.[cycle]?.finalized === true) throw httpError(409, 'Cannot delete a stay with a finalized cycle balance');
-      const windowEnd = existing.completed_at ?? (existing.status === 'active'
-        ? new Date(Math.max(new Date(existing.expected_discharge_date).getTime(), Date.now()))
-        : existing.updated_at);
-      const attendance = await client.query(`SELECT 1 FROM attendance_records WHERE patient_id=$1
-        AND kind IN ('attendance','attendant_attendance') AND attendance_date BETWEEN $2::date AND $3::date LIMIT 1`,
-      [existing.patient_id, dayKey(existing.admission_date), dayKey(windowEnd)]);
-      if (attendance.rowCount) throw httpError(409, 'Cannot delete a stay with attendance records in its window');
-      const payments = await client.query('SELECT 1 FROM payments WHERE patient_id=$1 AND cycle_id=$2 LIMIT 1', [existing.patient_id, cycle]);
-      if (payments.rowCount) throw httpError(409, 'Cannot delete a stay with payments on its cycle');
       await client.query("UPDATE room_beds SET status='available',current_patient_id=NULL,current_stay_id=NULL,updated_at=CURRENT_TIMESTAMP WHERE current_stay_id=$1", [id]);
       await client.query('DELETE FROM stays WHERE id=$1', [id]);
       if (existing.status === 'active') {

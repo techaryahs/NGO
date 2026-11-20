@@ -9,6 +9,8 @@ import 'package:ngo/screens/patients/widgets/payment_dialog.dart';
 import 'package:ngo/services/backend_api_service.dart';
 import 'package:ngo/services/payment_service.dart';
 import 'package:ngo/services/service_locator.dart';
+import 'package:ngo/utils/upi_payment.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 void main() {
   final admission = DateTime(2026, 10, 1);
@@ -782,4 +784,105 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  final amountField = find.widgetWithText(TextFormField, 'Amount to collect (₹)');
+  final confirmPayment = find.text('Confirm received payment');
+  final qrCode = find.byType(QrImageView);
+
+  Future<void> openDialogWithPending1600(WidgetTester tester) async {
+    patient.addAll({
+      'advanceBilledAmount': 3600,
+      'currentDueAmount': 1600,
+    });
+    (patient['payments'] as List).single.addAll({
+      'totalAmount': 3600,
+      'paidAmount': 2000,
+      'pendingAmount': 1600,
+    });
+    await openDialog(tester);
+    expect(find.text('Pending: ₹1600.00'), findsOneWidget);
+  }
+
+  Future<void> expectQrAmount(WidgetTester tester, double amount) async {
+    expect(qrCode, findsOneWidget);
+    final paintedCode = find.descendant(
+      of: qrCode,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is CustomPaint && widget.painter is QrPainter,
+      ),
+    );
+    final actual = tester.widget<CustomPaint>(paintedCode).painter! as QrPainter;
+    final payload = UpiPayment.uri(
+      amount,
+      note: 'Stay payment - Synthetic patient',
+    );
+    expect(Uri.parse(payload).queryParameters['am'], amount.toStringAsFixed(2));
+    final expected = QrPainter(
+      data: payload,
+      version: QrVersions.auto,
+      gapless: true,
+    );
+
+    // qr_flutter keeps the payload private. Compare the actual painted code
+    // with the code for the expected amount, independently of its text label.
+    await tester.runAsync(() async {
+      final actualImage = (await actual.toImageData(240))!;
+      final expectedImage = (await expected.toImageData(240))!;
+      expect(
+        actualImage.buffer.asUint8List(),
+        expectedImage.buffer.asUint8List(),
+      );
+    });
+  }
+
+  testWidgets('Q1: above pending shows the entered QR amount and advance', (
+    tester,
+  ) async {
+    await openDialogWithPending1600(tester);
+    await tester.enterText(amountField, '5000');
+    await tester.pump();
+
+    await expectQrAmount(tester, 5000);
+    expect(find.text('Scan QR & Pay ₹5000.00'), findsOneWidget);
+    expect(
+      find.text('Advance: ₹3,400.00 will be recorded as advance credit'),
+      findsOneWidget,
+    );
+    expect(find.text('Remaining after payment: ₹0.00'), findsOneWidget);
+  });
+
+  testWidgets('Q2: within pending shows the entered QR amount without advance', (
+    tester,
+  ) async {
+    await openDialogWithPending1600(tester);
+    await tester.enterText(amountField, '1000');
+    await tester.pump();
+
+    await expectQrAmount(tester, 1000);
+    expect(find.text('Scan QR & Pay ₹1000.00'), findsOneWidget);
+    expect(find.text('Pending: ₹1600.00'), findsOneWidget);
+    expect(find.text('Remaining after payment: ₹600.00'), findsOneWidget);
+    expect(find.textContaining('Advance:'), findsNothing);
+  });
+
+  testWidgets('Q3: empty, zero, negative, and non-numeric input hide the QR', (
+    tester,
+  ) async {
+    await openDialogWithPending1600(tester);
+    expect(qrCode, findsOneWidget);
+    for (final invalid in ['', '0', '-100', 'abc']) {
+      await tester.enterText(amountField, invalid);
+      await tester.pump();
+      expect(qrCode, findsNothing, reason: 'Input: "$invalid"');
+      await tester.ensureVisible(confirmPayment);
+      await tester.tap(confirmPayment);
+      await tester.pump();
+      expect(
+        find.text('Enter a positive amount within the pending balance.'),
+        findsOneWidget,
+        reason: 'Input: "$invalid"',
+      );
+      expect(writes, isEmpty);
+    }
+  });
 }

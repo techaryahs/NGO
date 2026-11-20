@@ -1660,6 +1660,7 @@ class _AddPatientDialogState extends State<AddPatientDialog> {
                                   label: "Bed",
                                   beds: _availableBeds,
                                   selectedBeds: _selectedBeds,
+                                  isPrivateRoom: _selectedRoom!.isPrivate,
                                   roomIdentifier: _selectedRoom!.roomIdentifier,
                                   onChanged: (beds) {
                                     setState(() => _selectedBeds = beds);
@@ -2598,6 +2599,7 @@ class _BedSelection extends StatelessWidget {
   final String label;
   final List<BedModel> beds;
   final List<BedModel> selectedBeds;
+  final bool isPrivateRoom;
   final String? roomIdentifier;
   final ValueChanged<List<BedModel>>? onChanged;
 
@@ -2605,12 +2607,14 @@ class _BedSelection extends StatelessWidget {
     required this.label,
     required this.beds,
     required this.selectedBeds,
+    required this.isPrivateRoom,
     this.roomIdentifier,
     this.onChanged,
   });
 
   @override
   Widget build(BuildContext context) {
+    final labels = BedHelper.pickerLabels(beds, roomIdentifier: roomIdentifier);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2666,74 +2670,46 @@ class _BedSelection extends StatelessWidget {
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: beds
-                    .fold<List<BedModel>>([], (result, bed) {
-                      final displayName = BedHelper.getBedDisplayName(
-                        bed.bedLabel,
-                        roomIdentifier: roomIdentifier,
-                      );
-
-                      final alreadyExists = result.any(
-                        (existing) =>
-                            BedHelper.getBedDisplayName(
-                              existing.bedLabel,
-                              roomIdentifier: roomIdentifier,
-                            ) ==
-                            displayName,
-                      );
-
-                      if (!alreadyExists) {
-                        result.add(bed);
+                children: beds.map((bed) {
+                  final isSelected = selectedBeds.any((b) => b.id == bed.id);
+                  return FilterChip(
+                    label: Text(labels[bed.id]!),
+                    selected: isSelected,
+                    onSelected: (selected) {
+                      if (isPrivateRoom) {
+                        onChanged?.call(selected ? [bed] : []);
+                        return;
                       }
-
-                      return result;
-                    })
-                    .map((bed) {
-                      final isSelected = selectedBeds.any(
-                        (b) => b.id == bed.id,
-                      );
-                      return FilterChip(
-                        label: Text(
-                          BedHelper.getBedDisplayName(
-                            bed.bedLabel,
-                            roomIdentifier: roomIdentifier,
-                          ),
-                        ),
-                        selected: isSelected,
-                        onSelected: (selected) {
-                          final newSelection = List<BedModel>.from(
-                            selectedBeds,
-                          );
-                          if (selected) {
-                            newSelection.add(bed);
-                          } else {
-                            newSelection.removeWhere((b) => b.id == bed.id);
-                          }
-                          onChanged?.call(newSelection);
-                        },
-                        backgroundColor: const Color(0xFFF4F9F0),
-                        selectedColor: const Color(0xFF3B6D11),
-                        checkmarkColor: Colors.white,
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: isSelected
-                              ? Colors.white
-                              : const Color(0xFF27500A),
-                        ),
-                        side: BorderSide(
-                          color: isSelected
-                              ? const Color(0xFF3B6D11)
-                              : const Color(0xFFC0DD97),
-                          width: 1,
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                      );
-                    })
-                    .toList(),
+                      final newSelection = List<BedModel>.from(selectedBeds);
+                      if (selected) {
+                        newSelection.add(bed);
+                      } else {
+                        newSelection.removeWhere((b) => b.id == bed.id);
+                      }
+                      onChanged?.call(newSelection);
+                    },
+                    backgroundColor: const Color(0xFFF4F9F0),
+                    selectedColor: const Color(0xFF3B6D11),
+                    checkmarkColor: Colors.white,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: isSelected
+                          ? Colors.white
+                          : const Color(0xFF27500A),
+                    ),
+                    side: BorderSide(
+                      color: isSelected
+                          ? const Color(0xFF3B6D11)
+                          : const Color(0xFFC0DD97),
+                      width: 1,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                  );
+                }).toList(),
               ),
               const SizedBox(height: 8),
               Container(
@@ -2753,7 +2729,9 @@ class _BedSelection extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'You can select multiple beds for patient + attendants',
+                        isPrivateRoom
+                            ? 'Select one bed for the patient'
+                            : 'You can select multiple beds for patient + attendants',
                         style: const TextStyle(
                           fontSize: 11,
                           color: Color(0xFF3B6D11),
