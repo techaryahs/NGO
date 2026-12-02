@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-11-20T10:14:33.899Z",
+  "capturedAt": "2026-12-02T08:23:02.795Z",
   "phase": "release",
   "environment": {
     "node": "v24.11.1",
@@ -23,15 +23,15 @@
         "stays": 2000,
         "attendance": 30000
       },
-      "seedMs": 4376.24,
+      "seedMs": 2354,
       "measurements": [
         {
           "name": "patients-default",
           "url": "/patients?format=map",
           "repetitions": 3,
-          "minMs": 229.73,
-          "medianMs": 269.02,
-          "maxMs": 414.13,
+          "minMs": 151.38,
+          "medianMs": 198.55,
+          "maxMs": 228.24,
           "bytes": 2625036,
           "queriesPerRequest": 1
         },
@@ -39,9 +39,9 @@
           "name": "payments-default",
           "url": "/payments?format=map",
           "repetitions": 3,
-          "minMs": 12.15,
-          "medianMs": 13.67,
-          "maxMs": 14.51,
+          "minMs": 8.29,
+          "medianMs": 8.69,
+          "maxMs": 9.37,
           "bytes": 182521,
           "queriesPerRequest": 2
         },
@@ -49,9 +49,9 @@
           "name": "patients-page-50",
           "url": "/patients?limit=50",
           "repetitions": 3,
-          "minMs": 25.52,
-          "medianMs": 29.14,
-          "maxMs": 31.11,
+          "minMs": 19.11,
+          "medianMs": 19.6,
+          "maxMs": 37.5,
           "bytes": 261835,
           "queriesPerRequest": 1
         },
@@ -59,9 +59,9 @@
           "name": "patients-page-500",
           "url": "/patients?limit=500",
           "repetitions": 3,
-          "minMs": 234.51,
-          "medianMs": 297.3,
-          "maxMs": 300.68,
+          "minMs": 162.99,
+          "medianMs": 167.8,
+          "maxMs": 259.8,
           "bytes": 2618035,
           "queriesPerRequest": 1
         },
@@ -69,9 +69,9 @@
           "name": "patients-page-max",
           "url": "/patients?limit=5000",
           "repetitions": 3,
-          "minMs": 344.18,
-          "medianMs": 384.59,
-          "maxMs": 385.08,
+          "minMs": 341.18,
+          "medianMs": 365.42,
+          "maxMs": 427.24,
           "bytes": 5232363,
           "queriesPerRequest": 1
         },
@@ -79,9 +79,9 @@
           "name": "patient-exact-search",
           "url": "/patients?search=Patient%2001000",
           "repetitions": 3,
-          "minMs": 8.04,
-          "medianMs": 8.33,
-          "maxMs": 8.84,
+          "minMs": 5.79,
+          "medianMs": 5.81,
+          "maxMs": 6.16,
           "bytes": 5271,
           "queriesPerRequest": 1
         },
@@ -89,9 +89,9 @@
           "name": "stays-complete",
           "url": "/stays?format=map",
           "repetitions": 2,
-          "minMs": 58.7,
-          "medianMs": 58.7,
-          "maxMs": 68.79,
+          "minMs": 56.58,
+          "medianMs": 56.58,
+          "maxMs": 67.46,
           "bytes": 1577145,
           "queriesPerRequest": 2
         },
@@ -99,9 +99,9 @@
           "name": "attendance-day",
           "url": "/attendance?date=2026-01-15&kind=attendance&format=map",
           "repetitions": 2,
-          "minMs": 13.1,
-          "medianMs": 13.1,
-          "maxMs": 13.45,
+          "minMs": 8.6,
+          "medianMs": 8.6,
+          "maxMs": 11.18,
           "bytes": 88787,
           "queriesPerRequest": 2
         },
@@ -109,9 +109,9 @@
           "name": "attendance-month",
           "url": "/attendance?startDate=2026-01-01&endDate=2026-01-30&kind=attendance&format=map",
           "repetitions": 2,
-          "minMs": 287.82,
-          "medianMs": 287.82,
-          "maxMs": 291.25,
+          "minMs": 230.48,
+          "medianMs": 230.48,
+          "maxMs": 235.66,
           "bytes": 2664031,
           "queriesPerRequest": 2
         }
@@ -120,20 +120,20 @@
         "requests": 3,
         "uniquePatients": 1000,
         "bytes": 5246259,
-        "durationMs": 672.76
+        "durationMs": 390.16
       },
       "cursorPatientLoad": {
         "requests": 2,
         "uniquePatients": 1000,
         "bytes": 5246257,
-        "durationMs": 598.67
+        "durationMs": 563.52
       },
       "paymentLoad": {
         "requests": 2,
         "uniquePayments": 5000,
         "totalCents": 50000,
         "bytes": 1733398,
-        "durationMs": 243.73
+        "durationMs": 151.81
       },
       "concurrent": [
         {
@@ -141,10 +141,10 @@
           "concurrency": 20,
           "requests": 20,
           "status200": 20,
-          "totalMs": 1241.26,
-          "requestsPerSecond": 16.11,
-          "medianMs": 1053.91,
-          "p95Ms": 1170.07,
+          "totalMs": 857.31,
+          "requestsPerSecond": 23.33,
+          "medianMs": 732.22,
+          "p95Ms": 846.55,
           "bytes": 5236700
         },
         {
@@ -152,10 +152,10 @@
           "concurrency": 20,
           "requests": 20,
           "status200": 20,
-          "totalMs": 5405.44,
-          "requestsPerSecond": 3.7,
-          "medianMs": 4409.44,
-          "p95Ms": 5295.43,
+          "totalMs": 3353.88,
+          "requestsPerSecond": 5.96,
+          "medianMs": 2581.05,
+          "p95Ms": 3270.27,
           "bytes": 52360700
         }
       ],
@@ -172,8 +172,8 @@
                 "Total Cost": 54.52,
                 "Plan Rows": 1,
                 "Plan Width": 3073,
-                "Actual Startup Time": 1.363,
-                "Actual Total Time": 1.364,
+                "Actual Startup Time": 0.991,
+                "Actual Total Time": 0.992,
                 "Actual Rows": 1,
                 "Actual Loops": 1,
                 "Shared Hit Blocks": 37,
@@ -196,8 +196,8 @@
                     "Total Cost": 54.52,
                     "Plan Rows": 1,
                     "Plan Width": 3073,
-                    "Actual Startup Time": 1.362,
-                    "Actual Total Time": 1.362,
+                    "Actual Startup Time": 0.99,
+                    "Actual Total Time": 0.99,
                     "Actual Rows": 1,
                     "Actual Loops": 1,
                     "Sort Key": [
@@ -228,8 +228,8 @@
                         "Total Cost": 54.5,
                         "Plan Rows": 1,
                         "Plan Width": 3073,
-                        "Actual Startup Time": 1.352,
-                        "Actual Total Time": 1.352,
+                        "Actual Startup Time": 0.979,
+                        "Actual Total Time": 0.979,
                         "Actual Rows": 1,
                         "Actual Loops": 1,
                         "Filter": "(((full_name)::text ~~* '%Patient 01000%'::text) OR ((search_key)::text ~~* '%Patient 01000%'::text) OR ((registration_number)::text ~~* '%Patient 01000%'::text))",
@@ -261,9 +261,9 @@
                 "Temp Read Blocks": 0,
                 "Temp Written Blocks": 0
               },
-              "Planning Time": 0.328,
+              "Planning Time": 0.279,
               "Triggers": [],
-              "Execution Time": 1.406
+              "Execution Time": 1.031
             }
           ]
         },
@@ -279,8 +279,8 @@
                 "Total Cost": 6376.9,
                 "Plan Rows": 30000,
                 "Plan Width": 184,
-                "Actual Startup Time": 40.871,
-                "Actual Total Time": 45.479,
+                "Actual Startup Time": 27.72,
+                "Actual Total Time": 31.049,
                 "Actual Rows": 30000,
                 "Actual Loops": 1,
                 "Sort Key": [
@@ -311,8 +311,8 @@
                     "Total Cost": 1404,
                     "Plan Rows": 30000,
                     "Plan Width": 184,
-                    "Actual Startup Time": 0.015,
-                    "Actual Total Time": 10.426,
+                    "Actual Startup Time": 0.011,
+                    "Actual Total Time": 8.663,
                     "Actual Rows": 30000,
                     "Actual Loops": 1,
                     "Filter": "((attendance_date >= '2026-01-01'::date) AND (attendance_date <= '2026-01-30'::date) AND ((kind)::text = 'attendance'::text))",
@@ -342,14 +342,14 @@
                 "Temp Read Blocks": 0,
                 "Temp Written Blocks": 0
               },
-              "Planning Time": 0.184,
+              "Planning Time": 0.142,
               "Triggers": [],
-              "Execution Time": 56.262
+              "Execution Time": 39.221
             }
           ]
         }
       ],
-      "rssBytesAtEnd": 642498560
+      "rssBytesAtEnd": 659341312
     },
     {
       "counts": {
@@ -359,15 +359,15 @@
         "stays": 20000,
         "attendance": 300000
       },
-      "seedMs": 37789.67,
+      "seedMs": 17558.24,
       "measurements": [
         {
           "name": "patients-default",
           "url": "/patients?format=map",
           "repetitions": 3,
-          "minMs": 212.11,
-          "medianMs": 224.17,
-          "maxMs": 287.9,
+          "minMs": 168.64,
+          "medianMs": 206.93,
+          "maxMs": 219.37,
           "bytes": 2642536,
           "queriesPerRequest": 1
         },
@@ -375,9 +375,9 @@
           "name": "payments-default",
           "url": "/payments?format=map",
           "repetitions": 3,
-          "minMs": 9.42,
-          "medianMs": 9.98,
-          "maxMs": 10.84,
+          "minMs": 8.86,
+          "medianMs": 8.89,
+          "maxMs": 9.84,
           "bytes": 184521,
           "queriesPerRequest": 2
         },
@@ -385,9 +385,9 @@
           "name": "patients-page-50",
           "url": "/patients?limit=50",
           "repetitions": 3,
-          "minMs": 28.57,
-          "medianMs": 30.3,
-          "maxMs": 37.06,
+          "minMs": 19.07,
+          "medianMs": 21.31,
+          "maxMs": 27.56,
           "bytes": 263535,
           "queriesPerRequest": 1
         },
@@ -395,9 +395,9 @@
           "name": "patients-page-500",
           "url": "/patients?limit=500",
           "repetitions": 3,
-          "minMs": 191.36,
-          "medianMs": 201.97,
-          "maxMs": 259.54,
+          "minMs": 161.26,
+          "medianMs": 190.29,
+          "maxMs": 196.9,
           "bytes": 2635035,
           "queriesPerRequest": 1
         },
@@ -405,9 +405,9 @@
           "name": "patients-page-max",
           "url": "/patients?limit=5000",
           "repetitions": 3,
-          "minMs": 1906.16,
-          "medianMs": 1956.05,
-          "maxMs": 1959.51,
+          "minMs": 1462.56,
+          "medianMs": 1475.89,
+          "maxMs": 1602.89,
           "bytes": 26350035,
           "queriesPerRequest": 1
         },
@@ -415,9 +415,9 @@
           "name": "patient-exact-search",
           "url": "/patients?search=Patient%2010000",
           "repetitions": 3,
-          "minMs": 17.42,
-          "medianMs": 17.94,
-          "maxMs": 26.61,
+          "minMs": 14.21,
+          "medianMs": 15.06,
+          "maxMs": 16.53,
           "bytes": 5305,
           "queriesPerRequest": 1
         },
@@ -425,9 +425,9 @@
           "name": "stays-complete",
           "url": "/stays?format=map",
           "repetitions": 2,
-          "minMs": 653.27,
-          "medianMs": 653.27,
-          "maxMs": 690.17,
+          "minMs": 496.94,
+          "medianMs": 496.94,
+          "maxMs": 502.97,
           "bytes": 15851153,
           "queriesPerRequest": 2
         },
@@ -435,9 +435,9 @@
           "name": "attendance-day",
           "url": "/attendance?date=2026-01-15&kind=attendance&format=map",
           "repetitions": 2,
-          "minMs": 103.45,
-          "medianMs": 103.45,
-          "maxMs": 217.62,
+          "minMs": 82.32,
+          "medianMs": 82.32,
+          "maxMs": 86.95,
           "bytes": 907789,
           "queriesPerRequest": 2
         },
@@ -445,9 +445,9 @@
           "name": "attendance-month",
           "url": "/attendance?startDate=2026-01-01&endDate=2026-01-30&kind=attendance&format=map",
           "repetitions": 2,
-          "minMs": 2496.4,
-          "medianMs": 2496.4,
-          "maxMs": 2891.88,
+          "minMs": 2506.92,
+          "medianMs": 2506.92,
+          "maxMs": 2568.81,
           "bytes": 27234091,
           "queriesPerRequest": 2
         }
@@ -456,20 +456,20 @@
         "requests": 21,
         "uniquePatients": 10000,
         "bytes": 52811312,
-        "durationMs": 5905.6
+        "durationMs": 4424.38
       },
       "cursorPatientLoad": {
         "requests": 20,
         "uniquePatients": 10000,
         "bytes": 52811310,
-        "durationMs": 5276.69
+        "durationMs": 4160.85
       },
       "paymentLoad": {
         "requests": 11,
         "uniquePayments": 50000,
         "totalCents": 500000,
         "bytes": 17483422,
-        "durationMs": 2079.28
+        "durationMs": 2392.27
       },
       "concurrent": [
         {
@@ -477,10 +477,10 @@
           "concurrency": 20,
           "requests": 20,
           "status200": 20,
-          "totalMs": 899.42,
-          "requestsPerSecond": 22.24,
-          "medianMs": 784.55,
-          "p95Ms": 890.25,
+          "totalMs": 1021.34,
+          "requestsPerSecond": 19.58,
+          "medianMs": 931.19,
+          "p95Ms": 1012.2,
           "bytes": 5270700
         },
         {
@@ -488,10 +488,10 @@
           "concurrency": 20,
           "requests": 20,
           "status200": 20,
-          "totalMs": 3666.38,
-          "requestsPerSecond": 5.45,
-          "medianMs": 2834.58,
-          "p95Ms": 3573.42,
+          "totalMs": 3903.35,
+          "requestsPerSecond": 5.12,
+          "medianMs": 3183.27,
+          "p95Ms": 3820.95,
           "bytes": 52700700
         }
       ],
@@ -508,8 +508,8 @@
                 "Total Cost": 546.03,
                 "Plan Rows": 3,
                 "Plan Width": 3075,
-                "Actual Startup Time": 10.09,
-                "Actual Total Time": 10.091,
+                "Actual Startup Time": 9.7,
+                "Actual Total Time": 9.7,
                 "Actual Rows": 1,
                 "Actual Loops": 1,
                 "Shared Hit Blocks": 371,
@@ -532,8 +532,8 @@
                     "Total Cost": 546.03,
                     "Plan Rows": 3,
                     "Plan Width": 3075,
-                    "Actual Startup Time": 10.089,
-                    "Actual Total Time": 10.09,
+                    "Actual Startup Time": 9.699,
+                    "Actual Total Time": 9.699,
                     "Actual Rows": 1,
                     "Actual Loops": 1,
                     "Sort Key": [
@@ -564,8 +564,8 @@
                         "Total Cost": 546,
                         "Plan Rows": 3,
                         "Plan Width": 3075,
-                        "Actual Startup Time": 10.079,
-                        "Actual Total Time": 10.08,
+                        "Actual Startup Time": 9.691,
+                        "Actual Total Time": 9.692,
                         "Actual Rows": 1,
                         "Actual Loops": 1,
                         "Filter": "(((full_name)::text ~~* '%Patient 10000%'::text) OR ((search_key)::text ~~* '%Patient 10000%'::text) OR ((registration_number)::text ~~* '%Patient 10000%'::text))",
@@ -597,9 +597,9 @@
                 "Temp Read Blocks": 0,
                 "Temp Written Blocks": 0
               },
-              "Planning Time": 0.454,
+              "Planning Time": 0.242,
               "Triggers": [],
-              "Execution Time": 10.131
+              "Execution Time": 9.727
             }
           ]
         },
@@ -615,8 +615,8 @@
                 "Total Cost": 62413.46,
                 "Plan Rows": 250000,
                 "Plan Width": 187,
-                "Actual Startup Time": 217.975,
-                "Actual Total Time": 342.558,
+                "Actual Startup Time": 222.819,
+                "Actual Total Time": 356.321,
                 "Actual Rows": 300000,
                 "Actual Loops": 1,
                 "Workers Planned": 2,
@@ -629,8 +629,8 @@
                 "Local Read Blocks": 0,
                 "Local Dirtied Blocks": 0,
                 "Local Written Blocks": 0,
-                "Temp Read Blocks": 6803,
-                "Temp Written Blocks": 6819,
+                "Temp Read Blocks": 6800,
+                "Temp Written Blocks": 6815,
                 "Plans": [
                   {
                     "Node Type": "Sort",
@@ -641,15 +641,15 @@
                     "Total Cost": 32557.23,
                     "Plan Rows": 125000,
                     "Plan Width": 187,
-                    "Actual Startup Time": 169.67,
-                    "Actual Total Time": 193.87,
+                    "Actual Startup Time": 191.274,
+                    "Actual Total Time": 215.015,
                     "Actual Rows": 100000,
                     "Actual Loops": 3,
                     "Sort Key": [
                       "((attendance_date)::text) DESC"
                     ],
                     "Sort Method": "external merge",
-                    "Sort Space Used": 23200,
+                    "Sort Space Used": 24112,
                     "Sort Space Type": "Disk",
                     "Shared Hit Blocks": 7388,
                     "Shared Read Blocks": 0,
@@ -659,19 +659,19 @@
                     "Local Read Blocks": 0,
                     "Local Dirtied Blocks": 0,
                     "Local Written Blocks": 0,
-                    "Temp Read Blocks": 6803,
-                    "Temp Written Blocks": 6819,
+                    "Temp Read Blocks": 6800,
+                    "Temp Written Blocks": 6815,
                     "Workers": [
                       {
                         "Worker Number": 0,
                         "Sort Method": "external merge",
-                        "Sort Space Used": 13784,
+                        "Sort Space Used": 14296,
                         "Sort Space Type": "Disk"
                       },
                       {
                         "Worker Number": 1,
                         "Sort Method": "external merge",
-                        "Sort Space Used": 17440,
+                        "Sort Space Used": 15992,
                         "Sort Space Type": "Disk"
                       }
                     ],
@@ -687,8 +687,8 @@
                         "Total Cost": 10126.5,
                         "Plan Rows": 125000,
                         "Plan Width": 187,
-                        "Actual Startup Time": 0.023,
-                        "Actual Total Time": 51.522,
+                        "Actual Startup Time": 0.02,
+                        "Actual Total Time": 61.859,
                         "Actual Rows": 100000,
                         "Actual Loops": 3,
                         "Filter": "((attendance_date >= '2026-01-01'::date) AND (attendance_date <= '2026-01-30'::date) AND ((kind)::text = 'attendance'::text))",
@@ -721,14 +721,14 @@
                 "Temp Read Blocks": 0,
                 "Temp Written Blocks": 0
               },
-              "Planning Time": 0.144,
+              "Planning Time": 0.151,
               "Triggers": [],
-              "Execution Time": 363.111
+              "Execution Time": 377.011
             }
           ]
         }
       ],
-      "rssBytesAtEnd": 973266944
+      "rssBytesAtEnd": 995397632
     }
   ]
 }

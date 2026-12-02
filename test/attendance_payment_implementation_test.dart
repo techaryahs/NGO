@@ -280,6 +280,139 @@ void main() {
       },
     );
     test(
+      'legacy snapshots and the current roster share canonical grid rows',
+      () {
+        final p = fixtures
+            .patient(status: 'active')
+            .copyWith(
+              attendants: [
+                AttendantModel(id: 'one', name: 'One'),
+                AttendantModel(id: 'two', name: 'Two'),
+              ],
+            );
+        final stays = [
+          for (final (id, first, end) in [('first', 1, 3), ('second', 3, 5)])
+            StayModel.fromMap(
+              id,
+              fixtures.segment(id, 'general', first, end)
+                ..['patientSnapshot'] = {
+                  'attendants': [
+                    {'name': 'One'},
+                    {'name': 'Two'},
+                  ],
+                },
+            ),
+          StayModel.fromMap(
+            'active',
+            fixtures.segment('active', 'general', 5, 8, status: 'active')
+              ..['patientSnapshot'] = {
+                'attendants': [
+                  {'id': 'one', 'name': 'One'},
+                ],
+              },
+          ),
+        ];
+        final rows = data
+            .rows([p], stays, now: DateTime(2026, 1, 8))
+            .where((row) => row.isAttendant)
+            .toList();
+        expect(rows.map((row) => row.attendantId), ['one', 'two']);
+        for (final row in rows) {
+          expect(row.enabled(day), isTrue);
+          expect(row.enabled(DateTime(2026, 1, 7)), isTrue);
+        }
+      },
+    );
+
+    test(
+      'alias marks share a row and a distinct Aadhaar keeps its own row',
+      () {
+        final p = fixtures.patient().copyWith(
+          attendants: [
+            AttendantModel(
+              id: 'canonical',
+              name: 'Same',
+              aadhaarNumber: '111122223333',
+            ),
+          ],
+        );
+        final snapshotOnly = {
+          'id': 'different',
+          'name': 'Same',
+          'aadhaarNumber': '555566667777',
+        };
+        final canonical = {
+          'id': 'canonical',
+          'name': 'Same',
+          'aadhaarNumber': '111122223333',
+        };
+        final markData = MonthlyAttendanceData(day, {
+          'attendant_attendance/daily/2026-01-01/p/old': {'status': 'Present'},
+          'attendant_attendance/daily/2026-01-02/p/canonical': {
+            'status': 'Present',
+          },
+          'attendant_attendance/daily/2026-01-02/p/old': {'status': 'Present'},
+        });
+        for (final people in [
+          [
+            canonical,
+            {...canonical, 'id': 'old'},
+            snapshotOnly,
+          ],
+          [
+            {
+              ...canonical,
+              'identityAliases': ['old'],
+            },
+            snapshotOnly,
+          ],
+        ]) {
+          final s = StayModel.fromMap(
+            's',
+            fixtures.segment('s', 'general', 1, 5)
+              ..['patientSnapshot'] = {'attendants': people},
+          );
+          final rows = markData
+              .rows([p], [s], now: DateTime(2026, 1, 8))
+              .where((row) => row.isAttendant)
+              .toList();
+          expect(rows.map((row) => row.attendantId), [
+            'canonical',
+            'different',
+          ]);
+          final editor = MonthlyAttendanceEditor(markData);
+          expect(editor.status(rows.first, day), 'Present');
+          expect(editor.status(rows.first, DateTime(2026, 1, 2)), 'Present');
+          expect(editor.status(rows.last, day), 'Unmarked');
+        }
+      },
+    );
+
+    test('ambiguous legacy rows remain visible and pending', () {
+      final p = fixtures.patient().copyWith(
+        attendants: [
+          AttendantModel(id: 'one', name: 'Same'),
+          AttendantModel(id: 'two', name: 'Same'),
+        ],
+      );
+      final s = StayModel.fromMap(
+        's',
+        fixtures.segment('s', 'general', 1, 5)
+          ..['patientSnapshot'] = {
+            'attendants': [
+              {'name': 'Same'},
+              {'name': 'Same'},
+            ],
+          },
+      );
+      final rows = data.rows([p], [s]).where((row) => row.isAttendant).toList();
+      expect(rows.map((row) => row.displayName), [
+        'Same (identity Pending)',
+        'Same (identity Pending)',
+      ]);
+      expect(rows.every((row) => !row.enabled(day)), isTrue);
+    });
+    test(
       'month has correct number of calendar days, including leap February',
       () {
         expect(data.dates.length, 31);

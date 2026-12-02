@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { pool, query } from '../src/db/index.js';
+import { getClient, pool, query } from '../src/db/index.js';
 import { runMigrations } from '../src/db/migrate.js';
-import { dayKey } from '../src/services/billing.js';
-import { repairAttendantStamps } from '../src/services/attendant_repair.js';
+import { dayKey, projectBilling } from '../src/services/billing.js';
+import { repairAttendantIdentities, repairAttendantStamps } from '../src/services/attendant_repair.js';
+import { repairStayTimelines } from '../src/services/timeline_repair.js';
+import { insertStayWithClient } from '../src/routes/stays.js';
 import { installTestFirebaseKeys, signedTestToken } from './helpers/auth.js';
 
 describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and stay deletion on disposable PostgreSQL', () => {
@@ -91,6 +93,151 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
       { ...helper, startDate: '2026-11-09', endDate: '2026-11-28' },
       { ...joiner, startDate: '2026-11-20' }, undated,
     ]);
+  });
+
+  it('keeps canonical IDs and dates on a names-only save, updating a matched entry in place', async () => {
+    await create(at(9), [helper, joiner]);
+    await snapshot([{ ...helper, relation: 'Sibling' }, { ...joiner, startDate: '2026-11-10' }]);
+    const response = await send('PUT', stayPath, { patientSnapshot: { attendants: [
+      { name: helper.name, relation: 'Parent' }, { name: joiner.name },
+    ] }, attendantLabels: [helper.name, joiner.name] });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(await roster()).toEqual([{ ...helper, relation: 'Parent' }, { ...joiner, startDate: '2026-11-10' }]);
+    const rosterEdit = await send('PUT', patientPath, {
+      attendants: [{ name: helper.name }, { name: helper.name }, { name: joiner.name }],
+    });
+    expect(rosterEdit.statusCode, rosterEdit.body).toBe(200);
+    expect(rosterEdit.json().attendants.map((person: any) => person.id).sort()).toEqual([helper.id, joiner.id]);
+  });
+
+  it('resolves a provisional ID and creates a roster row only once for a new attendant', async () => {
+    await create(at(9));
+    const newPerson = { id: 'att_1760000000000_abc', name: 'New person', aadhaarNumber: '111122223333' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await send('PUT', stayPath, { patientSnapshot: { attendants: [
+        { ...helper, id: 'att_1760000000001_ffe' }, newPerson,
+      ] } });
+      expect(response.statusCode, response.body).toBe(200);
+    }
+    const rows = (await query('SELECT id,name FROM patient_attendants WHERE patient_id=$1', [patientId])).rows;
+    expect(rows).toHaveLength(2);
+    const id = rows.find(row => row.name === newPerson.name)!.id;
+    expect(id).not.toBe(newPerson.id);
+    expect(await roster()).toMatchObject([{ ...helper }, { ...newPerson, id, identityAliases: [newPerson.id] }]);
+  });
+
+  it('keeps same-name roster rows when an older editor sends ambiguous names only', async () => {
+    const one = { id: 'same-a', name: 'Same', aadhaarNumber: '111122223333' };
+    const two = { id: 'same-b', name: 'Same', aadhaarNumber: '555566667777' };
+    await create(at(9), [one, two]);
+    const initial = await roster();
+    const attendants = [{ name: one.name }, { name: two.name }];
+    const saved = await send('PUT', stayPath, { patientSnapshot: { attendants } });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(await roster()).toEqual(initial);
+    const updated = await send('PUT', patientPath, { attendants });
+    expect(updated.statusCode, updated.body).toBe(200);
+    expect(updated.json().attendants.map((person: any) => person.id).sort()).toEqual([one.id, two.id]);
+    expect(await roster()).toEqual(initial);
+  });
+
+  it('backfills a unique name, merges disjoint mark IDs, and flags ambiguous or conflicting identities', async () => {
+    const identified = { ...helper, aadhaarNumber: '111122223333' };
+    const overlap = { ...joiner, aadhaarNumber: '222233334444' };
+    const ambiguous = { name: 'Same' };
+    await create(at(9), [identified, overlap, { ...ambiguous, id: 'same-a' }, { ...ambiguous, id: 'same-b' }]);
+    const alias = { ...identified, id: 'old-helper' };
+    const conflicted = { ...overlap, id: 'overlap-helper' };
+    const otherName = { ...identified, id: 'conflicting-name', name: 'Changed name' };
+    const people = [{ name: helper.name }, alias, overlap, conflicted, ambiguous];
+    await snapshot(people);
+    await record('2026-11-09', 'attendant_attendance', { [helper.id]: 'Present', [overlap.id]: 'Present', [conflicted.id]: 'Present' });
+    await record('2026-11-10', 'attendant_attendance', { [alias.id]: 'Present' });
+    const denylisted = '-Ozqd9YQ5zcYTreXw0A0';
+    await create(at(9), [{ ...undated }], denylisted, 'identity-excluded');
+    await snapshot([{ name: undated.name }], 'identity-excluded');
+    const log = logger();
+    const readMarks = async () => (await query('SELECT * FROM attendance_records ORDER BY id')).rows;
+    const originalMarks = await readMarks();
+    expect(await repairAttendantIdentities(log)).toEqual({ repaired: 2, backfilled: 1, merged: 1, skipped: 2, failed: 0 });
+    expect(await roster()).toEqual([{ name: helper.name, id: helper.id },
+      { ...alias, id: helper.id, identityAliases: [alias.id] }, overlap, conflicted, ambiguous]);
+    expect(await roster('identity-excluded')).toEqual([{ name: undated.name }]);
+    expect(await readMarks()).toEqual(originalMarks);
+    expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'attendant_identity_backfilled', patientId, attendantId: helper.id }), expect.any(String));
+    expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'attendant_identity_merged', patientId, fromId: alias.id, toId: helper.id }), expect.any(String));
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ reason: 'overlapping_present_marks', identities: [overlap.id, conflicted.id] }), expect.any(String));
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ reason: 'unresolved_roster_identity', index: 4 }), expect.any(String));
+    await snapshot([identified, otherName]);
+    expect(await repairAttendantIdentities(log)).toEqual({ repaired: 0, backfilled: 0, merged: 0, skipped: 1, failed: 0 });
+    expect(await roster()).toEqual([identified, otherName]);
+    expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ reason: 'different_names_for_same_aadhaar', identities: [helper.id, otherName.id] }), expect.any(String));
+  });
+
+  it('rejects a new backdate, accepts shrinking a legacy overlap, and repairs the transfer rate', async () => {
+    for (const [roomId, roomNumber, roomType] of [['private-room', '1A', 'private'], ['general-room', '1B', 'general']]) {
+      const response = await send('POST', '/rooms', { id: roomId, roomNumber, roomType,
+        beds: [{ id: `${roomId}-bed`, bedLabel: '1' }] });
+      expect(response.statusCode, response.body).toBe(201);
+    }
+    const earlier = at(15, 3, 30);
+    const shift = at(16, 12, 41);
+    await create(earlier, [helper], patientId, 'stamp-stay', {
+      roomId: 'private-room', roomNumber: '1A', roomType: 'private', bedId: 'private-room-bed',
+    });
+    const transfer = await send('POST', `${patientPath}/transfer`, { requestId: 'general-stay', expectedStayIds: ['stamp-stay'],
+      shiftedAt: shift, roomId: 'general-room', roomNumber: '1B', roomType: 'general', bedId: 'general-room-bed', exitDate: at(17) });
+    expect(transfer.statusCode, transfer.body).toBe(200);
+    await record('2026-11-16', 'attendance', { status: 'Present' });
+    await record('2026-11-16', 'attendant_attendance', { [helper.id]: { status: 'Present' } });
+    const billDay = async () => (await projectBilling({ query } as any, await patient(), { includeDayCharges: true, asOf: at(17) }))
+      .balances[String(earlier)].dayCharges.find((charge: any) => charge.day === '2026-11-16');
+    expect(await billDay()).toMatchObject({ stayId: 'general-stay', amount: 400 });
+    const backdate = await send('PUT', '/stays/general-stay', { admissionDate: at(15, 4) });
+    expect(backdate.statusCode, backdate.body).toBe(400);
+    expect(backdate.json().message).toMatch(/1B.*1A.*2026-11-15/);
+
+    await query('UPDATE stays SET admission_date=$2 WHERE id=$1', ['general-stay', new Date(at(15, 4))]);
+    // Both segments are explicitly identified. A later private admission owns
+    // the day until the destination is restored to the shift.
+    await query("UPDATE stays SET notes='Room transfer',admission_date=$2 WHERE id=$1", ['stamp-stay', new Date(at(15, 5))]);
+    expect(await billDay()).toMatchObject({ stayId: 'stamp-stay', amount: 700 });
+    await query('UPDATE stays SET admission_date=$2 WHERE id=$1', ['stamp-stay', new Date(earlier)]);
+    const shortened = await send('PUT', stayPath, { completedAt: shift - 60000 });
+    expect(shortened.statusCode, shortened.body).toBe(200);
+    const extended = await send('PUT', stayPath, { completedAt: shift });
+    expect(extended.statusCode, extended.body).toBe(400);
+    expect(extended.json().message).toMatch(/1A.*1B/);
+    expect((await send('PUT', stayPath, { notes: 'Room transfer' })).statusCode).toBe(200);
+    await query('UPDATE stays SET completed_at=$2 WHERE id=$1', ['stamp-stay', new Date(shift)]);
+    const log = logger();
+    const financialBefore = (await patient()).admission_balances;
+    expect(await repairStayTimelines(log)).toEqual({ repaired: 1, skipped: 1, failed: 0 });
+    expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'timeline_repaired', patientId, stayId: 'general-stay', newAdmission: new Date(shift) }), expect.any(String));
+    expect((await stay('general-stay')).admission_date).toEqual(new Date(shift));
+    expect((await patient()).admission_balances).toEqual(financialBefore);
+    expect(await billDay()).toMatchObject({ stayId: 'general-stay', amount: 400 });
+    expect(await repairStayTimelines(logger())).toEqual({ repaired: 0, skipped: 0, failed: 0 });
+
+    const frozen = { [earlier]: { total: 1234, finalized: true,
+      segmentCharges: { 'stamp-stay': 700, 'general-stay': 534 } } };
+    await query('UPDATE patients SET admission_balances=$2 WHERE id=$1', [patientId, frozen]);
+    await query("UPDATE stays SET completed_at=NULL WHERE id='stamp-stay'");
+    await query("UPDATE stays SET admission_date=$1,created_at=$2 WHERE id='general-stay'", [new Date(at(15, 4)), new Date(shift)]);
+    expect(await repairStayTimelines(logger())).toEqual({ repaired: 1, skipped: 0, failed: 0 });
+    expect((await stay('general-stay')).admission_date).toEqual(new Date(shift));
+    expect((await patient()).admission_balances).toEqual(frozen);
+    expect((await projectBilling({ query } as any, await patient())).balances[String(earlier)]).toMatchObject(frozen[earlier]);
+  });
+
+  it('requires admissionDate in the insert helper and the stay POST endpoint', async () => {
+    const client = await getClient();
+    try {
+      await expect(insertStayWithClient(client, { patientId }, 'test-uid-admin')).rejects.toMatchObject({ statusCode: 400 });
+    } finally { client.release(); }
+    const response = await send('POST', '/stays', { patientId, roomId: 'lobby:test' });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json().message).toContain('admissionDate');
   });
 
   it('S3 preserves new-association defaults, entry-day echoes and deliberate dates', async () => {
@@ -185,7 +332,7 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
   it.each(['stay first', 'patient first'])('S9 discharge, rejoin and backdate through the editor (%s)', async order => {
     await create(at(8));
     await createdOn(helper.id, '2026-10-19');
-    const discharge = await send('PUT', stayPath, { status: 'completed', completedAt: at(13, 3, 0) });
+    const discharge = await send('PUT', stayPath, { status: 'completed', completedAt: at(9, 3, 0) });
     expect(discharge.statusCode, discharge.body).toBe(200);
     expect((await patient()).admission_balances[String(at(8))].finalized).toBe(true);
     const rejoin = await send('POST', `${patientPath}/rejoin`, {

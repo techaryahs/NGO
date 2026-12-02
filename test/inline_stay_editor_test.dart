@@ -229,4 +229,88 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Registration No. 5157'), findsOneWidget);
   });
+
+  for (final removesOverlap in [true, false]) {
+    testWidgets(
+      'date correction ${removesOverlap ? 'reduces' : 'creates'} an overlap',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final stay = StayModel.fromMap('stay', {
+          ..._stay().toMap(),
+          'admissionDate': DateTime(2026, 11, 15, 9).millisecondsSinceEpoch,
+          'completedAt': DateTime(
+            2026,
+            11,
+            removesOverlap ? 19 : 16,
+            18,
+          ).millisecondsSinceEpoch,
+          'status': 'completed',
+          'patientSnapshot': {
+            'attendants': [
+              {'id': 'helper-1', 'name': 'Helper'},
+            ],
+          },
+        });
+        final other = StayModel.fromMap('next', {
+          ..._stay().toMap(),
+          'admissionDate': DateTime(2026, 11, 17, 10).millisecondsSinceEpoch,
+          'roomNumber': '1B',
+        });
+        final saves = <Map<String, dynamic>>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ListView(
+                children: [
+                  InlineStayEditor(
+                    stay: stay,
+                    admissionSegments: [other, stay],
+                    onCancel: () {},
+                    onSaved: () {},
+                    loadRooms: () async => [_room],
+                    saveChanges: (changes) async {
+                      saves.add(changes);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final exit = find.text('Exit date');
+        await tester.ensureVisible(exit);
+        await tester.tap(exit);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('18'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Save'));
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        if (removesOverlap) {
+          expect(
+            saves.single['completedAt'],
+            DateTime(2026, 11, 18, 18).millisecondsSinceEpoch,
+          );
+          expect(saves.single['patientSnapshot']['attendants'], [
+            containsPair('id', 'helper-1'),
+          ]);
+          expect(saves.single['attendantLabels'], ['Helper']);
+        } else {
+          expect(saves, isEmpty);
+          expect(
+            find.textContaining(
+              'would create or increase a stay overlap with 1B',
+            ),
+            findsOneWidget,
+          );
+        }
+      },
+    );
+  }
 }

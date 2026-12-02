@@ -337,6 +337,68 @@ describe.skipIf(!enabled)('real PostgreSQL API workflows', () => {
     expect(rows[0].name).toBe(rows[0].patient_id);
   });
 
+  describe('patient attendant save in a room with maxAttendants set to two', () => {
+    const existingAttendants = [
+      { id: 'existing-helper', name: 'Existing helper' },
+      { id: 'departing-helper', name: 'Departing helper' },
+    ];
+    const newAttendants = [
+      { id: 'replacement-helper', name: 'Replacement helper' },
+      { id: 'additional-helper', name: 'Additional helper' },
+    ];
+
+    beforeEach(async () => {
+      const admissionDate = dayKey(Date.now());
+      const createdRoom = await send('POST', '/rooms', { ...room(), maxAttendants: 2 });
+      expect(createdRoom.statusCode, createdRoom.body).toBe(201);
+      expect(createdRoom.json().maxAttendants).toBe(2);
+      const registered = await send('POST', '/patients/register', {
+        ...patient(), admissionDate, registrationDate: admissionDate, exitDate: nextDay(admissionDate, 9),
+        attendants: existingAttendants,
+        stays: [{ ...stay(), admissionDate, durationDays: 10 }],
+      });
+      expect(registered.statusCode, registered.body).toBe(201);
+    });
+
+    it('saves three attendants including one with a future end date', async () => {
+      const endDate = nextDay(dayKey(Date.now()));
+      const attendants = [existingAttendants[0], { ...existingAttendants[1], endDate }, newAttendants[0]];
+      const response = await send('PUT', '/patients/p1', { attendants });
+      expect(response.statusCode, response.body).toBe(200);
+
+      const roster = await query('SELECT id FROM patient_attendants WHERE patient_id=$1 ORDER BY id', ['p1']);
+      expect(roster.rows.map(row => row.id)).toEqual(attendants.map(person => person.id).sort());
+      const savedStay = await send('GET', '/stays/s1');
+      expect(savedStay.statusCode, savedStay.body).toBe(200);
+      expect(savedStay.json()).toMatchObject({ status: 'active', patientSnapshot: { attendants } });
+    });
+
+    it('saves four attendants when two are added together', async () => {
+      const attendants = [...existingAttendants, ...newAttendants];
+      const response = await send('PUT', '/patients/p1', { attendants });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().attendants).toMatchObject(attendants);
+      const savedRoom = await send('GET', '/rooms/r1');
+      expect(savedRoom.json()).toMatchObject({ maxAttendants: 2, currentAttendants: 4 });
+    });
+
+    it('rejects duplicate attendant identities with 400', async () => {
+      const attendants = [...existingAttendants, { ...existingAttendants[0], name: 'Duplicate helper' }];
+      const response = await send('PUT', '/patients/p1', { attendants });
+      expect(response.statusCode, response.body).toBe(400);
+      expect(response.json().message).toBe('Duplicate attendant identity');
+    });
+
+    it('rejects an attendant owned by another patient with 409', async () => {
+      const foreign = { id: 'foreign-helper', name: 'Foreign helper' };
+      const other = await send('POST', '/patients', { ...patient('other-patient'), attendants: [foreign] });
+      expect(other.statusCode, other.body).toBe(201);
+      const response = await send('PUT', '/patients/p1', { attendants: [...existingAttendants, foreign] });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json().message).toBe('Attendant belongs to another patient');
+    });
+  });
+
   it('attendant edits retain creation/arrival history, refresh occupancy and stop eligibility after removal', async () => {
     const id = randomUUID(), rid = randomUUID().slice(0,16), sid = randomUUID(), aid = randomUUID();
     const today = dayKey(Date.now());

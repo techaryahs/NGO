@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { httpError } from '../validation.js';
-import { eligibleAttendant } from './attendant_roster.js';
+import { attendantAliasMap, eligibleAttendant, matchingRosterRow, safeAttendantName } from './attendant_roster.js';
+import { explicitTransfer } from './stay_timeline.js';
 // Checkout date is included only after 09:00 in the organisation's timezone.
 // The same date boundary applies to every accommodation category.
 const calendar = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -129,6 +130,60 @@ export function receiptCycle(row: any, patient: any, stays: any[], context: 'rec
  * from patient summaries. All calculations use integer paise from NUMERIC text.
  */
 type BillingSource = { stays: any[]; records: any[]; receipts: any[]; pricing: Record<string, any>; roster?: any[]; corrections?: any[] };
+type AttendantMark = { key: string; status: string; attendantName?: string; aadhaarNumber?: string };
+
+function snapshotAttendants(stay: any): any[] | undefined {
+    const people = stay.patient_snapshot?.attendants;
+    return Array.isArray(people) ? people.filter(person => person && typeof person === 'object') : undefined;
+}
+
+function billingAttendants(roster: any[], stays: any[]) {
+    const snapshots = stays.flatMap(stay => {
+        const people = snapshotAttendants(stay);
+        return people ? [people] : [];
+    });
+    const people = snapshots.flat();
+    const aliases = attendantAliasMap(roster, people);
+    const canonical = (person: any): string | undefined => aliases.get(person.id) ?? matchingRosterRow(person, roster)?.id ?? person.id ?? undefined;
+    const ids = new Set<string>();
+    const byName = new Map<string, Set<string>>();
+    const ambiguousNames = new Set<string>();
+    for (const snapshot of snapshots) {
+        const names = new Set<string>();
+        for (const person of snapshot) if (typeof person.name === 'string' && person.name && !canonical(person)) {
+            if (names.has(person.name)) ambiguousNames.add(safeAttendantName(person.name));
+            names.add(person.name);
+        }
+    }
+    for (const person of [...roster, ...people]) {
+        const id = canonical(person);
+        if (id) ids.add(id);
+        if (typeof person.name !== 'string' || !person.name) continue;
+        for (const name of new Set([person.name, safeAttendantName(person.name)])) {
+            const matches = byName.get(name) ?? new Set<string>();
+            if (id) matches.add(id);
+            byName.set(name, matches);
+        }
+    }
+    const resolveName = (name: string) => {
+        const matches = byName.get(name);
+        if (ambiguousNames.has(safeAttendantName(name)) || (matches?.size ?? 0) > 1) return null;
+        return matches?.values().next().value;
+    };
+    const keyForMark = (mark: AttendantMark) => {
+        const key = aliases.get(mark.key) ?? mark.key;
+        if (ids.has(key)) return key;
+        const name = resolveName(key);
+        if (name != null) return name;
+        const row = matchingRosterRow({ name: mark.attendantName, aadhaarNumber: mark.aadhaarNumber }, roster);
+        if (row?.id) return aliases.get(row.id) ?? row.id;
+        if (name === null) return null;
+        const byLabel = mark.attendantName == null ? undefined : resolveName(mark.attendantName);
+        return byLabel === undefined ? (byName.has(key) ? safeAttendantName(key) : key) : byLabel;
+    };
+    return { canonical, keyForMark, resolveName };
+}
+
 export async function projectBilling(client: pg.PoolClient, patient: any, options: {
     finalize?: boolean;
     // Read-only hypothetical stay dates for an approval quote.
@@ -158,7 +213,8 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
     const receipts = options.source?.receipts ?? (await client.query('SELECT * FROM payments WHERE patient_id=$1 ORDER BY payment_date,id', [patient.id])).rows;
     const corrections = options.source ? options.source.corrections ?? [] : (await client.query('SELECT *,billable_date::text AS billable_day FROM billing_corrections WHERE patient_id=$1 AND reverted_at IS NULL ORDER BY billable_date', [patient.id])).rows;
     const pricing = approvedPricing(options.source?.pricing ?? Object.fromEntries((await client.query("SELECT settings_key,settings_value FROM system_settings WHERE category='pricing'")).rows.map(r => [r.settings_key, r.settings_value])));
-    const roster = options.source?.roster ?? patient.attendants ?? (await client.query('SELECT id,name FROM patient_attendants WHERE patient_id=$1 ORDER BY id', [patient.id])).rows;
+    const roster = options.source?.roster ?? patient.attendants ?? (await client.query('SELECT id,name,aadhaar_number FROM patient_attendants WHERE patient_id=$1 ORDER BY id', [patient.id])).rows;
+    const identity = billingAttendants(roster, stays);
     // Same legacy default-price migration as PaymentService (a configured 150 was
     // the old default, not a manual stay rate).
     if (Number(pricing.generalRoomBedPrice) === 150)
@@ -170,15 +226,22 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
             attendance.set(r.day, r.payload.status);
         else if (r.kind === 'attendant_attendance') {
             const marks = attendants.get(r.day) ?? new Map<string, string>();
+            const add = (mark: AttendantMark) => {
+                const key = identity.keyForMark(mark);
+                if (key == null) return;
+                const previous = marks.get(key);
+                if (previous !== 'Present' && (previous !== 'Absent' || mark.status === 'Present')) marks.set(key, mark.status);
+            };
             // API stores one day/patient row containing an ID-keyed map. Older
             // imports also contain individual name-keyed records. Keep both.
             if (r.payload.attendantName || r.payload.attendantId)
-                marks.set(String(r.payload.attendantId ?? r.payload.attendantName), r.payload.status);
+                add({ ...r.payload, key: String(r.payload.attendantId ?? r.payload.attendantName) });
             else for (const [key, value] of Object.entries(r.payload ?? {})) {
                 if (value && typeof value === 'object') {
                     const mark = value as any;
-                    marks.set(String(mark.attendantId ?? key), mark.status);
-                }
+                    add({ key: String(mark.attendantId ?? key), status: mark.status,
+                        attendantName: mark.attendantName ?? mark.name, aadhaarNumber: mark.aadhaarNumber ?? mark.aadhaar_number });
+                } else if (typeof value === 'string') add({ key, status: value });
             }
             attendants.set(r.day, marks);
         }
@@ -254,6 +317,13 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
         if (!frozen && options.checkoutAt && cycleId === currentCycle)
             checkoutAdjustment = { day: dayKey(options.checkoutAt), included: afterCheckoutCutoff(options.checkoutAt), includedInTotal: true, amount: 0, checkoutAt: options.checkoutAt.getTime() };
         if (segments.length && !frozen) {
+            const associations = new Map<string, any[]>();
+            for (const segment of segments) {
+                for (const person of snapshotAttendants(segment) ?? []) {
+                    const key = identity.canonical(person);
+                    if (key) associations.set(key, [...(associations.get(key) ?? []), person]);
+                }
+            }
             const start = dayKey(segments[0].admission_date);
             let end: any, isActualCheckout = false;
             if (options.checkoutAt && cycleId === currentCycle) { end = options.checkoutAt; isActualCheckout = true; }
@@ -298,34 +368,34 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
                 projectedPatientPresentDays = actualPatientPresentDays;
                 const marks = attendants.get(d) ?? new Map<string, string>();
                 const resolveAttendants = (stay: any) => {
-                const unresolved: typeof pendingAttendance = [];
-                const snapshotRoster = stay.patient_snapshot?.attendants;
-                const people: any[] = (Array.isArray(snapshotRoster) ? snapshotRoster : cycleId === currentCycle ? roster : []).map((person: any) => {
-                    const matches = roster.filter((a: any) => a.name === person.name);
-                    return person.id == null && matches.length === 1 ? { ...person, id: matches[0].id } : person;
-                });
-                const safeName = (name: string) => name.replace(/[.#$\[\]/]/g, '_');
-                const known = new Set<string>();
-                let attendantCount = 0;
-                for (const person of people) {
-                    const key = String(person.id ?? person.name);
-                    known.add(key);
-                    const uniqueName = people.filter(p => p.name === person.name).length === 1;
-                    const legacy = uniqueName ? marks.get(person.name) ?? marks.get(safeName(person.name ?? '')) : undefined;
-                    const mark = (person.id != null || uniqueName ? marks.get(key) : undefined) ?? legacy ?? 'Pending';
-                    known.add(person.name); known.add(safeName(person.name ?? ''));
-                    if (mark === 'Present') attendantCount++;
-                    if (!['Present', 'Absent'].includes(mark) && eligibleAttendant(person, d))
-                        unresolved.push({ day: d, kind: 'attendant_attendance', attendantId: key });
-                }
-                // Retain historical attendants no longer in the current roster.
-                for (const [key, mark] of marks) if (!known.has(key)) {
-                    const associated = segments.flatMap(s => s.patient_snapshot?.attendants ?? []).filter((p: any) => p.id === key);
-                    if (mark === 'Present') attendantCount++;
-                    else if (mark !== 'Absent' && (!associated.length || associated.some((p: any) => eligibleAttendant(p, d))))
-                        unresolved.push({ day: d, kind: 'attendant_attendance', attendantId: key });
-                }
-                return { attendantCount, unresolved };
+                    const unresolved: typeof pendingAttendance = [];
+                    const people = snapshotAttendants(stay) ?? (cycleId === currentCycle ? roster : []);
+                    const eligible = new Map<string, boolean>();
+                    const pending = (attendantId: string) => unresolved.push({ day: d, kind: 'attendant_attendance', attendantId });
+                    for (const person of people) {
+                        const name = safeAttendantName(String(person.name ?? ''));
+                        const canonical = identity.canonical(person);
+                        const byName = canonical == null ? identity.resolveName(name) : undefined;
+                        const inWindow = eligibleAttendant(person, d);
+                        if (byName === null) {
+                            if (inWindow) pending(person.name);
+                            continue;
+                        }
+                        const key = canonical ?? byName ?? name;
+                        eligible.set(key, Boolean(eligible.get(key) || inWindow));
+                    }
+                    // Present applies inside the stay window, including marks for departed attendants.
+                    let attendantCount = 0;
+                    for (const [key, mark] of marks) {
+                        if (mark === 'Present') attendantCount++;
+                        if (eligible.has(key)) continue;
+                        const associated = associations.get(key);
+                        eligible.set(key, !associated || associated.some(p => eligibleAttendant(p, d)));
+                    }
+                    for (const [key, inWindow] of eligible) {
+                        if (inWindow && !['Present', 'Absent'].includes(marks.get(key) ?? 'Pending')) pending(key);
+                    }
+                    return { attendantCount, unresolved };
                 };
                 const resolved = new Map(candidates.map(s => [s.id, resolveAttendants(s)]));
                 const cost = (s: any, attendantCount = resolved.get(s.id)!.attendantCount) => {
@@ -338,13 +408,26 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
                 // its effective date. Ambiguous legacy overlaps use the higher
                 // applicable daily amount once, independently of occupied beds.
                 const explicit = candidates.filter(s =>
-                    s.patient_snapshot?.transferFingerprint ||
-                    s.notes === 'Room transfer' ||
-                    s.notes?.toLowerCase().startsWith('shifted from') ||
+                    explicitTransfer(s) ||
                     candidates.some(other => other.id !== s.id && other.completed_at && new Date(other.completed_at).getTime() === new Date(s.admission_date).getTime())
                 );
                 const owners = explicit.length ? explicit : candidates;
-                owners.sort((a, b) => (explicit.length ? new Date(b.admission_date).getTime() - new Date(a.admission_date).getTime() : cost(b) - cost(a)) || new Date(b.admission_date).getTime() - new Date(a.admission_date).getTime() || String(a.id).localeCompare(String(b.id)));
+                if (new Set(explicit.map(s => new Date(s.admission_date).getTime())).size > 1) {
+                    // A normal transfer shares a billable day without overlapping in time.
+                    const dayStart = Date.parse(`${d}T00:00:00+05:30`);
+                    const dayEnd = Date.parse(`${nextDay(d)}T00:00:00+05:30`);
+                    const overlapping = explicit.filter(a => explicit.some(b => a !== b &&
+                        +new Date(a.admission_date) !== +new Date(b.admission_date) &&
+                        Math.max(+new Date(a.admission_date), +new Date(b.admission_date), dayStart) <
+                        Math.min(a.status === 'active' ? Infinity : +new Date(a.completed_at ?? a.updated_at),
+                            b.status === 'active' ? Infinity : +new Date(b.completed_at ?? b.updated_at),
+                            dayEnd)));
+                    if (overlapping.length) console.warn({ event: 'billing_transfer_overlap', patientId: patient.id, day: d,
+                        stayIds: overlapping.map(s => s.id) });
+                }
+                owners.sort((a, b) => (!explicit.length ? cost(b) - cost(a) : 0) ||
+                    +new Date(b.admission_date) - +new Date(a.admission_date) ||
+                    (explicit.length ? +new Date(b.created_at) - +new Date(a.created_at) : 0) || String(a.id).localeCompare(String(b.id)));
                 const chosen = owners[0];
                 const { attendantCount, unresolved } = resolved.get(chosen.id)!;
                 pendingAttendance.push(...unresolved);

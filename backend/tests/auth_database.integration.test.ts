@@ -46,7 +46,7 @@ describe.runIf(process.env.RUN_AUTH_PG_INTEGRATION === '1')('Firebase UID bounda
       contactNumber: '000', emergencyContact: '000', emergencyContactName: 'Synthetic', medicalCondition: 'Synthetic', admissionDate: '2026-01-01', registrationDate: '2026-01-01',
     })).statusCode).toBe(201);
     expect((await send('POST', '/rooms', { id: 'auth_uid_room', roomNumber: 'auth_uid_room', roomType: 'general', beds: [{ id: 'auth_uid_bed', bedLabel: '1' }] })).statusCode).toBe(201);
-    expect((await send('POST', '/stays', { id: 'auth_uid_stay', patientId: 'auth_uid_patient', roomId: 'auth_uid_room', bedId: 'auth_uid_bed' })).statusCode).toBe(201);
+    expect((await send('POST', '/stays', { id: 'auth_uid_stay', patientId: 'auth_uid_patient', roomId: 'auth_uid_room', bedId: 'auth_uid_bed', admissionDate: '2026-01-01' })).statusCode).toBe(201);
     expect((await send('POST', '/erp/inventory', { id: 'auth_uid_inventory', name: 'Synthetic UID inventory' })).statusCode).toBe(201);
     expect((await query("SELECT created_by FROM patients WHERE id='auth_uid_patient'")).rows[0].created_by).toBe(uid);
     expect((await query("SELECT created_by FROM stays WHERE id='auth_uid_stay'")).rows[0].created_by).toBe(uid);

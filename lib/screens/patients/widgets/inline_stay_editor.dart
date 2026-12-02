@@ -33,13 +33,15 @@ class InlineStayEditor extends StatefulWidget {
 }
 
 class _StayAttendant {
+  final String? id;
   final TextEditingController name, relation, age, aadhaar, mobile;
   bool isEmergency;
   String? photo;
   String? photoRef;
   bool photoChanged = false;
   _StayAttendant(Map data)
-    : name = TextEditingController(text: data['name']?.toString() ?? ''),
+    : id = data['id']?.toString(),
+      name = TextEditingController(text: data['name']?.toString() ?? ''),
       relation = TextEditingController(
         text: data['relation']?.toString() ?? '',
       ),
@@ -54,6 +56,7 @@ class _StayAttendant {
       photo = data['photoDataUrl']?.toString(),
       photoRef = data['photoRef']?.toString();
   Map<String, dynamic> toMap() => {
+    if (id != null) 'id': id,
     'name': name.text.trim(),
     'relation': relation.text.trim(),
     'age': age.text.trim(),
@@ -607,54 +610,66 @@ class _InlineStayEditorState extends State<InlineStayEditor> {
   }
 
   void _validateShiftTimeline() {
-    if (widget.admissionSegments.length < 2) return;
-    final originalStart = widget.stay.admissionDate;
-    final originalEnd = widget.stay.completedAt ?? widget.stay.updatedAt;
-    final startChanged = start != originalStart;
-    final endChanged = !widget.stay.isActive && end != originalEnd;
-    final others = widget.admissionSegments
-        .where((segment) => segment.id != widget.stay.id)
-        .toList();
-
-    if (!widget.stay.isActive) {
-      final laterSegments =
-          others
-              .where(
-                (segment) =>
-                    segment.isActive ||
-                    !segment.admissionDate.isBefore(originalStart),
-              )
-              .toList()
-            ..sort((a, b) => a.admissionDate.compareTo(b.admissionDate));
-      final next = laterSegments.firstOrNull;
-      if (next != null && startChanged && start.isAfter(next.admissionDate)) {
-        throw ArgumentError(
-          'This previous stay cannot start on ${DateFormat('dd MMM yyyy, hh:mm a').format(start)} because ${next.roomNumber} starts on ${DateFormat('dd MMM yyyy, hh:mm a').format(next.admissionDate)}.',
-        );
-      }
-      if (next != null && endChanged && end.isAfter(next.admissionDate)) {
-        throw ArgumentError(
-          'This stay must end on or before the shift to ${next.roomNumber} at ${DateFormat('dd MMM yyyy, hh:mm a').format(next.admissionDate)}.',
-        );
-      }
+    final stay = widget.stay;
+    if (stay.status == 'cancelled') return;
+    final originalEnd = stay.isActive ? null : stay.completedAt;
+    final editedEnd = stay.isActive ? null : end;
+    if (start.isAtSameMomentAs(stay.admissionDate) &&
+        (stay.isActive || originalEnd?.isAtSameMomentAs(end) == true)) {
       return;
     }
 
-    final previous = others.where((segment) => !segment.isActive).toList()
-      ..sort((a, b) {
-        final aEnd = a.completedAt ?? a.updatedAt;
-        final bEnd = b.completedAt ?? b.updatedAt;
-        return bEnd.compareTo(aEnd);
-      });
-    final preceding = previous.firstOrNull;
-    if (preceding != null && startChanged) {
-      final previousStart = preceding.admissionDate;
-      final previousEnd = preceding.completedAt ?? preceding.updatedAt;
-      if (start.isBefore(previousStart) || start.isBefore(previousEnd)) {
-        throw ArgumentError(
-          'The current stay cannot start before the previous ${preceding.roomNumber} stay ends at ${DateFormat('dd MMM yyyy, hh:mm a').format(previousEnd)}.',
+    final segments =
+        widget.admissionSegments
+            .where(
+              (other) => other.id != stay.id && other.status != 'cancelled',
+            )
+            .toList()
+          ..sort((a, b) => a.admissionDate.compareTo(b.admissionDate));
+    final conflicts = <String>[];
+    final format = DateFormat('dd MMM yyyy, hh:mm a');
+    for (final other in segments) {
+      if (!other.isActive && other.completedAt == null) continue;
+      ({DateTime start, double duration})? overlap(
+        DateTime from,
+        DateTime? to,
+      ) {
+        final first = from.isAfter(other.admissionDate)
+            ? from
+            : other.admissionDate;
+        final otherEnd = other.isActive ? null : other.completedAt;
+        final last = to == null || (otherEnd != null && otherEnd.isBefore(to))
+            ? otherEnd
+            : to;
+        if (last == null) return (start: first, duration: double.infinity);
+        final duration = last.difference(first).inMilliseconds;
+        return duration > 0
+            ? (start: first, duration: duration.toDouble())
+            : null;
+      }
+
+      final next = overlap(start, editedEnd);
+      if (next == null) continue;
+      final previous = !stay.isActive && originalEnd == null
+          ? null
+          : overlap(stay.admissionDate, originalEnd);
+      if (previous == null ||
+          next.duration > previous.duration ||
+          (next.duration.isInfinite &&
+              previous.duration.isInfinite &&
+              next.start.isBefore(previous.start))) {
+        final otherEnd = other.isActive
+            ? 'active'
+            : format.format(other.completedAt!);
+        conflicts.add(
+          '${other.roomNumber} (${format.format(other.admissionDate)} to $otherEnd)',
         );
       }
+    }
+    if (conflicts.isNotEmpty) {
+      throw ArgumentError(
+        'Changing ${stay.roomNumber} would create or increase a stay overlap with ${conflicts.join(', ')}.',
+      );
     }
   }
 

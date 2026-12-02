@@ -1,4 +1,4 @@
-import { episodeAdmission, prepareStaySnapshot } from '../services/attendant_roster.js';
+import { episodeAdmission, matchingRosterRow, prepareStaySnapshot } from '../services/attendant_roster.js';
 import { lobbyFloor } from '../services/placement.js';
 import { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { getClient, query } from '../db/index.js';
@@ -9,6 +9,7 @@ import { refreshRoomOccupancy } from '../db/occupancy.js';
 import { z } from 'zod';
 import { approvedPricing, newStayIdentity, persistBilling, projectBilling, quoteStayExtension, stayCycle } from '../services/billing.js';
 import { finalizeDischarge } from '../services/discharge.js';
+import { validateStayTimeline } from '../services/stay_timeline.js';
 
 export interface RawStayRow {
   id: string;
@@ -97,6 +98,9 @@ export function formatStay(row: RawStayRow) {
 
 export async function insertStayWithClient(client: Awaited<ReturnType<typeof getClient>>, rawBody: Record<string, any>, userId: string, requestedAttendants = rawBody.patientSnapshot?.attendants): Promise<RawStayRow> {
   const body = { ...rawBody };
+  if (body.admissionDate == null || !Number.isFinite(new Date(body.admissionDate).getTime())) {
+    throw httpError(400, 'An explicit valid stay admissionDate is required');
+  }
   const stayId = body.id || `s_${randomUUID()}`;
 
   // Lifecycle mutations use patient -> room -> stay -> bed lock order.
@@ -121,11 +125,7 @@ export async function insertStayWithClient(client: Awaited<ReturnType<typeof get
     }
   }
 
-  const admissionDate = body.admissionDate != null
-    ? new Date(body.admissionDate)
-    : patient.admission_date != null
-      ? new Date(patient.admission_date)
-      : new Date();
+  const admissionDate = new Date(body.admissionDate);
   const durationDays = body.durationDays != null ? parseInt(body.durationDays, 10) : 1;
   const expectedDischargeDate = body.expectedDischargeDate != null
     ? new Date(body.expectedDischargeDate)
@@ -153,7 +153,7 @@ export async function insertStayWithClient(client: Awaited<ReturnType<typeof get
         existingStay.room_id === body.roomId &&
         (existingStay.bed_id || null) === (body.bedId || null) &&
         (body.cycleId == null || String(existingStay.cycle_id) === String(body.cycleId)) &&
-        (body.admissionDate == null || new Date(existingStay.admission_date).getTime() === admissionDate.getTime())
+        new Date(existingStay.admission_date).getTime() === admissionDate.getTime()
       ) {
         return existingStay;
       }
@@ -185,13 +185,21 @@ export async function insertStayWithClient(client: Awaited<ReturnType<typeof get
   body.patientName = patient.full_name;
   body.roomNumber = room.room_number;
   body.roomType = room.room_type;
-  const attendants = (await client.query('SELECT id,name,relation FROM patient_attendants WHERE patient_id=$1 ORDER BY id', [body.patientId])).rows;
+  const attendants = (await client.query<{ id: string; name: string; relation: string | null; aadhaar_number: string | null }>(
+    'SELECT id,name,relation,aadhaar_number FROM patient_attendants WHERE patient_id=$1 ORDER BY id', [body.patientId],
+  )).rows.map(({ aadhaar_number, ...person }) => ({ ...person, ...(aadhaar_number ? { aadhaarNumber: aadhaar_number } : {}) }));
   const preceding = cycleStays.filter(stay => stayCycle(stay, patient) === identity.cycleId);
   const previous = [...new Map(preceding.reverse().flatMap(stay =>
     (Array.isArray(stay.patient_snapshot?.attendants) ? stay.patient_snapshot.attendants : [])
       .map((person: any) => [person.id ?? person.name, person] as const))).values()];
-  const people = (active ? attendants : body.patientSnapshot?.attendants ?? attendants).map((person: any) => {
-    const requested = Array.isArray(requestedAttendants) ? requestedAttendants.find(p => p.id === person.id) : undefined;
+  const requestedPeople = Array.isArray(requestedAttendants) ? requestedAttendants : [];
+  const requestedById = new Map(requestedPeople.flatMap(person => {
+    const row = matchingRosterRow(person, attendants);
+    return row ? [[row.id, person] as const] : [];
+  }));
+  const newPeople = requestedPeople.filter(person => !matchingRosterRow(person, attendants));
+  const people = (active ? [...attendants, ...newPeople] : body.patientSnapshot?.attendants ?? attendants).map((person: any) => {
+    const requested = requestedById.get(person.id);
     return { ...person, ...(requested && Object.hasOwn(requested, 'startDate') ? { startDate: requested.startDate } : {}),
       ...(requested && Object.hasOwn(requested, 'endDate') ? { endDate: requested.endDate } : {}) };
   });
@@ -415,7 +423,9 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
     const old = (await client.query<RawStayRow>('SELECT * FROM stays WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!old) throw httpError(404, 'Stay not found');
     if (old.status === 'active' && body.status === 'completed' && !(await client.query("SELECT id FROM stays WHERE patient_id=$1 AND status='active' AND id<>$2", [old.patient_id, id])).rowCount) {
-      const projection = await finalizeDischarge(client, patient, new Date(body.completedAt ?? Date.now()));
+      const checkout = new Date(body.completedAt ?? Date.now());
+      await validateStayTimeline(client, old.patient_id, old, { ...old, completed_at: checkout, status: 'completed' });
+      const projection = await finalizeDischarge(client, patient, checkout);
       await client.query('COMMIT');
       return reply.send(formatStay(projection.stays.find(s => s.id === id)!));
     }
@@ -454,22 +464,24 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
     if (!Number.isFinite(editedAdmission.getTime())) throw httpError(400, 'Invalid stay admission date');
     const changedAdmission = editedAdmission.getTime() !== new Date(old.admission_date).getTime();
     const sentAttendants = body.patientSnapshot?.attendants;
+    body = { ...formatStay(old), ...body };
+    if (old.status !== 'completed' && body.status === 'completed' && body.completedAt == null) body.completedAt = Date.now();
+    const editedCompletion = body.completedAt == null ? null : new Date(body.completedAt);
+    await validateStayTimeline(client, old.patient_id, old, { ...old, admission_date: editedAdmission,
+      completed_at: editedCompletion, status: body.status || old.status });
     let snapshot;
     if (changedAdmission || Array.isArray(sentAttendants)) {
       const previous = Array.isArray(old.patient_snapshot?.attendants) ? old.patient_snapshot.attendants : [];
-      const people = Array.isArray(sentAttendants)
-        ? [...previous.filter((person: any) => !sentAttendants.some(sent => sent.id != null && sent.id === person.id)), ...sentAttendants]
-        : previous;
-      snapshot = await prepareStaySnapshot(client, { ...old.patient_snapshot, attendants: people }, {
+      snapshot = await prepareStaySnapshot(client, { ...old.patient_snapshot,
+        attendants: Array.isArray(sentAttendants) ? sentAttendants : previous }, {
         patientId: old.patient_id,
         admission: episodeAdmission({ ...old, admission_date: editedAdmission }),
         previousAdmission: episodeAdmission(old),
         discharge: old.completed_at,
         previous,
+        mergePrevious: Array.isArray(sentAttendants),
       });
     }
-    body = { ...formatStay(old), ...body };
-    if (body.status === 'completed' && body.completedAt == null) body.completedAt = Date.now();
 
     const res = await client.query<RawStayRow>(
       `UPDATE stays SET
@@ -505,7 +517,7 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
         id,
         body.durationDays != null ? parseInt(body.durationDays, 10) : null,
         body.expectedDischargeDate != null ? new Date(body.expectedDischargeDate) : null,
-        body.completedAt != null ? new Date(body.completedAt) : null,
+        editedCompletion,
         body.expiryDate != null ? new Date(body.expiryDate) : null,
         body.totalExtendedDays != null ? parseInt(body.totalExtendedDays, 10) : null,
         body.attendantCount != null ? parseInt(body.attendantCount, 10) : null,

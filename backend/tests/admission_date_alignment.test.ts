@@ -111,7 +111,7 @@ describe('Registration-derived admission dates', () => {
         const room = roomsMap.get(rId);
         return { rows: room ? [room] : [], rowCount: room ? 1 : 0 };
       }
-      if (trimmed.includes('SELECT id,name,relation FROM patient_attendants WHERE patient_id=$1')) {
+      if (trimmed.includes('SELECT id,name,relation,aadhaar_number FROM patient_attendants WHERE patient_id=$1')) {
         return { rows: [], rowCount: 0 };
       }
       if (trimmed.includes('SELECT * FROM patient_attendants WHERE patient_id=$1')) {
@@ -419,7 +419,7 @@ describe('Registration-derived admission dates', () => {
   });
 
   // TEST 5
-  it('5. POST /stays without admissionDate for an existing patient → the stay admission_date equals patient stored admission_date, not now', async () => {
+  it('5. POST /stays without admissionDate for an existing patient returns 400 without inserting a stay', async () => {
     const storedAdmissionDate = new Date('2026-10-15T08:30:00.000Z');
     const existingPatient = {
       id: 'patient_existing_1',
@@ -445,13 +445,11 @@ describe('Registration-derived admission dates', () => {
       },
     });
 
-    expect(res.statusCode).toBe(201);
+    expect(res.statusCode).toBe(400);
     const body = JSON.parse(res.body);
 
-    const stayRow = Array.from(staysMap.values())[0];
-    expect(stayRow).toBeDefined();
-    expect(new Date(stayRow.admission_date).getTime()).toBe(storedAdmissionDate.getTime());
-    expect(body.admissionDate).toBe(storedAdmissionDate.getTime());
+    expect(staysMap.size).toBe(0);
+    expect(body.message).toContain('admissionDate');
   });
 
   // TEST 6

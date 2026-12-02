@@ -1143,7 +1143,7 @@ void main() {
         final id = AttendantModel.generateId();
         final roomId = AttendantModel.generateId();
         final stayId = AttendantModel.generateId();
-        final attendeeId = AttendantModel.generateId();
+        final provisionalAttendeeId = AttendantModel.generateId();
         final admission = DateTime(2026, 10, 1);
         final cycle = admission.millisecondsSinceEpoch.toString();
         await roomService.addRoom(
@@ -1208,8 +1208,8 @@ void main() {
         );
         // This is the actual service and payload used by Edit Details.
         final attendant = {
-          'id': attendeeId,
-          'name': 'Family $attendeeId',
+          'id': provisionalAttendeeId,
+          'name': 'Family $provisionalAttendeeId',
           'startDate': '2026-10-${arrivalDay.toString().padLeft(2, '0')}',
         };
         await patientService.updatePatient(pid, {
@@ -1219,6 +1219,9 @@ void main() {
           'attendants': [attendant],
         });
         patient = (await patientService.getPatient(pid))!;
+        final attendeeId = patient.attendants!.single.id;
+        expect(attendeeId, isNotEmpty);
+        expect(attendeeId, isNot(provisionalAttendeeId));
         var stays = await paymentService.loadStays(pid);
         var month = await attendanceService.loadMonth(admission);
         var rows = month.rows([patient], stays);
@@ -1270,6 +1273,7 @@ void main() {
         month = await attendanceService.loadMonth(admission);
         rows = month.rows([patient], stays);
         expect(rows, hasLength(2));
+        expect(rows.last.attendantId, attendeeId);
         expect(
           MonthlyAttendanceEditor(
             month,

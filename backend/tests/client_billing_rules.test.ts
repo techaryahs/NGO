@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 import { afterCheckoutCutoff, baseDailyChargeCents, dailyChargeCents, projectBilling as projectBillingEngine, quoteStayExtension } from '../src/services/billing.js';
 
@@ -182,6 +182,43 @@ describe('approved client billing rules', () => {
     expect((await calculate({ people })).balances[cycle].total).toBe(600);
     expect((await calculate({ people, attendantStates: ['Present', 'Absent'] })).balances[cycle].total).toBe(400);
   });
+
+  it('resolves names from two completed snapshots and roster IDs from the active stay', async () => {
+    const people = [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }];
+    const f = fixture({ days: 3, people });
+    const base = f.source.stays[0];
+    const legacy = { attendants: people.map(({ name }) => ({ name })) };
+    f.source.stays = [
+      { ...base, id: 'first', status: 'completed', completed_at: at(2), patient_snapshot: legacy },
+      { ...base, id: 'second', status: 'completed', admission_date: at(2), completed_at: at(3), patient_snapshot: legacy },
+      { ...base, admission_date: at(3) },
+    ];
+    for (const record of f.source.records.filter(r => r.kind === 'attendant_attendance')) {
+      Object.assign(record.payload, { One: { status: 'Present' }, Two: { status: 'Present' } });
+    }
+    const balance = (await projectBilling(f.client, f.patient, { source: f.source, includeDayCharges: true })).balances[cycle];
+    expect(balance.dayCharges.map((day: any) => day.amount)).toEqual([600, 600, 600]);
+    expect(balance.pendingAttendance).toEqual([]);
+  });
+
+  it('counts canonical, alias, and legacy marks once per day before and after identity repair', async () => {
+    const canonical = { id: 'roster-helper', name: 'Helper', aadhaarNumber: '111122223333' };
+    const alias = { ...canonical, id: 'old-helper' };
+    const f = fixture({ days: 3, people: [canonical] });
+    delete f.source.records[1].payload[canonical.id];
+    Object.assign(f.source.records[1].payload, { [alias.id]: { status: 'Present' } });
+    Object.assign(f.source.records[5].payload, { [alias.id]: { status: 'Present' }, Helper: { status: 'Present' } });
+    for (const attendants of [[canonical, alias], [{ ...canonical, identityAliases: [alias.id] }], []]) {
+      f.source.stays[0].patient_snapshot.attendants = attendants;
+      // A repaired historical segment retains the resolution even when the
+      // marked person no longer appears in the active segment's snapshot.
+      const historical = { ...f.source.stays[0], id: 'history', status: 'cancelled',
+        patient_snapshot: { attendants: [{ ...canonical, identityAliases: [alias.id] }] } };
+      const source = { ...f.source, stays: attendants.length ? f.source.stays : [...f.source.stays, historical] };
+      const balance = (await projectBilling(f.client, f.patient, { source, includeDayCharges: true })).balances[cycle];
+      expect(balance.dayCharges.map((day: any) => day.amount)).toEqual([400, 400, 400]);
+    }
+  });
   it('legacy unique-name attendance remains billable without discarding stored records', async () => {
     const f = fixture({ people: [{ id: 'stable', name: 'Old Name' }] });
     f.source.records[1].payload = { attendantName: 'Old Name', status: 'Present' } as any;
@@ -279,6 +316,27 @@ describe('approved client billing rules', () => {
     ];
     const result = await projectBilling(f.client, f.patient, { source: f.source });
     expect(result.balances[cycle]).toMatchObject({ total: 45150, segmentDays: { 'old-private': 61, 'new-general': 9 } });
+  });
+
+  it('uses creation time to break explicit admission ties and warns about actual transfer overlap', async () => {
+    const f = fixture({ days: 3 });
+    const first = { ...f.source.stays[0], id: 'a-private', room_type: 'private', notes: 'Room transfer',
+      status: 'completed', admission_date: at(1, 0), created_at: at(1, 5), completed_at: at(2, 12) };
+    const second = { ...f.source.stays[0], id: 'z-general', notes: 'Room transfer', admission_date: at(1, 0), created_at: at(1, 6) };
+    f.source.stays = [first, second];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const days = async () => (await projectBilling(f.client, f.patient, { source: f.source, includeDayCharges: true })).balances[cycle].dayCharges;
+      expect((await days())[0]).toMatchObject({ stayId: second.id, amount: 200 });
+      expect(warn).not.toHaveBeenCalled();
+      second.admission_date = at(2, 6);
+      expect((await days())[1]).toMatchObject({ stayId: second.id, amount: 200 });
+      expect(warn).toHaveBeenCalledWith({ event: 'billing_transfer_overlap', patientId: f.patient.id, day: '2026-01-02', stayIds: [first.id, second.id] });
+      warn.mockClear();
+      first.completed_at = second.admission_date;
+      expect((await days())[1]).toMatchObject({ stayId: second.id, amount: 200 });
+      expect(warn).not.toHaveBeenCalled();
+    } finally { warn.mockRestore(); }
   });
   it('saved per-stay pricing prevents a settings change from repricing the completed period', async () => {
     const f = fixture({ days: 61 });

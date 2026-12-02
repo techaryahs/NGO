@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../../models/patient_model.dart';
 import '../../models/stay_model.dart';
 import '../../services/backend_api_service.dart';
@@ -33,6 +35,7 @@ class AttendanceRow {
   final String? attendantId;
   final bool allowLegacyNameFallback;
   final bool identityUnresolved;
+  final Map<String, List<String>> markPaths;
   final String room;
   final List<AttendanceInterval> intervals;
   const AttendanceRow({
@@ -43,6 +46,7 @@ class AttendanceRow {
     this.attendantId,
     this.allowLegacyNameFallback = true,
     this.identityUnresolved = false,
+    this.markPaths = const {},
     required this.room,
     required this.intervals,
   });
@@ -90,6 +94,14 @@ class MonthlyAttendanceData {
     final today = StayBilling.kolkataDay(now ?? DateTime.now());
     final result = <AttendanceRow>[];
     final byPatient = <String, List<StayModel>>{};
+    final recordsByPatient =
+        <String, List<MapEntry<String, Map<String, dynamic>>>>{};
+    for (final entry in records.entries) {
+      final parts = entry.key.split('/');
+      if (parts.length >= 5 && parts.first == 'attendant_attendance') {
+        recordsByPatient.putIfAbsent(parts[3], () => []).add(entry);
+      }
+    }
     for (final stay in stays.where((stay) => stay.status != 'cancelled')) {
       byPatient.putIfAbsent(stay.patientId, () => []).add(stay);
     }
@@ -110,37 +122,55 @@ class MonthlyAttendanceData {
       final intervals = <AttendanceInterval>[];
       final attendantIntervals = <String, List<AttendanceInterval>>{};
       final attendantNames = <String, String>{};
-      final associationDates = <String, Map>{};
-      Map<String, String> rosterMap(Iterable<Map> raw) {
-        final people = raw.toList();
-        final mapped = <String, String>{
-          for (var index = 0; index < people.length; index++)
-            if (people[index]['name'] != null)
-              (people[index]['id'] ??
-                      (people
-                                  .where(
-                                    (p) => p['name'] == people[index]['name'],
-                                  )
-                                  .length >
-                              1
-                          ? 'unresolved_${index}_${people[index]['name']}'
-                          : people[index]['name']))
-                  .toString(): people[index]['name']
-                  .toString(),
-        };
-        for (final person in people) {
-          final key = (person['id'] ?? person['name'])?.toString();
-          if (key != null) associationDates[key] = person;
+      final pending = <String>{};
+      final paths = <String, Map<String, List<String>>>{};
+      final patientStays = byPatient[patient.id] ?? const <StayModel>[];
+      final roster =
+          patient.attendants?.map((person) => person.toMap()).toList() ?? [];
+      final snapshots = patientStays
+          .map((stay) => stay.patientSnapshot['attendants'])
+          .whereType<List>()
+          .expand((people) => people.whereType<Map>())
+          .toList();
+      final aliases = <String, String>{};
+      for (final person in snapshots) {
+        final id = person['id']?.toString();
+        if (id == null) continue;
+        final canonical = _rosterId(person, roster) ?? id;
+        if (canonical != id) aliases[id] = canonical;
+        final stored = person['identityAliases'];
+        if (stored is List) {
+          for (final alias in stored.whereType<String>()) {
+            aliases[alias] = canonical;
+          }
         }
-        return mapped;
+      }
+
+      String? canonicalId(Map person) =>
+          aliases[person['id']] ??
+          _rosterId(person, roster) ??
+          person['id']?.toString();
+      final namesToIds = <String, Set<String>>{};
+      final ids = <String>{};
+      final rosterById = {
+        for (final person in roster)
+          if (person['id'] != null) person['id']: person,
+      };
+      for (final person in [...roster, ...snapshots]) {
+        final name = person['name']?.toString();
+        final id = canonicalId(person);
+        if (id == null || name == null) continue;
+        ids.add(id);
+        namesToIds.putIfAbsent(AttendanceRow.safeKey(name), () => {}).add(id);
       }
 
       final rooms = <String>{};
       void include(
         DateTime start,
         DateTime end,
-        Map<String, String> people,
+        Iterable<Map> people,
         String room,
+        String stayId,
       ) {
         final period = PricingHelper.attendancePeriod(start, end);
         final interval = AttendanceInterval(period.start, period.end);
@@ -149,16 +179,27 @@ class MonthlyAttendanceData {
         }
         intervals.add(interval);
         if (room.isNotEmpty) rooms.add(room);
-        for (final person in people.entries.where(
-          (person) => person.value.trim().isNotEmpty,
-        )) {
-          attendantNames[person.key] = person.value;
-          final metadata = associationDates[person.key];
-          final from = DateTime.tryParse(
-            metadata?['startDate']?.toString() ?? '',
-          );
+        final associations = people.toList();
+        for (final (index, person) in associations.indexed) {
+          final name = person['name']?.toString() ?? '';
+          if (name.trim().isEmpty) continue;
+          final id = canonicalId(person);
+          final sameName = namesToIds[AttendanceRow.safeKey(name)];
+          final ambiguous =
+              id == null &&
+              ((sameName?.length ?? 0) > 1 ||
+                  associations
+                          .where(
+                            (p) => p['name'] == name && canonicalId(p) == null,
+                          )
+                          .length >
+                      1);
+          final key = id ?? (ambiguous ? 'unresolved_${stayId}_$index' : name);
+          if (ambiguous) pending.add(key);
+          attendantNames[key] = rosterById[id]?['name']?.toString() ?? name;
+          final from = DateTime.tryParse(person['startDate']?.toString() ?? '');
           final through = DateTime.tryParse(
-            metadata?['endDate']?.toString() ?? '',
+            person['endDate']?.toString() ?? '',
           );
           final eligible = AttendanceInterval(
             from != null && from.isAfter(interval.start)
@@ -171,12 +212,11 @@ class MonthlyAttendanceData {
           if (!eligible.end.isBefore(eligible.start) &&
               !eligible.end.isBefore(first) &&
               !eligible.start.isAfter(last)) {
-            attendantIntervals.putIfAbsent(person.key, () => []).add(eligible);
+            attendantIntervals.putIfAbsent(key, () => []).add(eligible);
           }
         }
       }
 
-      final patientStays = byPatient[patient.id] ?? const <StayModel>[];
       for (final stay in patientStays) {
         final current =
             StayBilling.cycleFor(stay, patient) ==
@@ -196,18 +236,24 @@ class MonthlyAttendanceData {
                   (current ? patient.dischargeDate : null) ??
                   stay.updatedAt;
         final snapshot = stay.patientSnapshot['attendants'];
-        final names = rosterMap(
-          snapshot is List
-              ? snapshot.whereType<Map>()
-              : current
-              ? (patient.attendants ?? <AttendantModel>[]).map((a) => a.toMap())
-              : stay.attendantLabels.map(
-                  (name) => {
-                    'name': name.replaceFirst(RegExp(r' \(.*\)$'), ''),
-                  },
-                ),
-        );
-        include(stay.admissionDate, end, names, stay.roomNumber);
+        final people = snapshot is List
+            ? snapshot.whereType<Map>().toList()
+            : current
+            ? <Map>[...roster]
+            : stay.attendantLabels
+                  .map(
+                    (name) => {
+                      'name': name.replaceFirst(RegExp(r' \(.*\)$'), ''),
+                    },
+                  )
+                  .toList();
+        if (ongoing && snapshot is List) {
+          final represented = people.map(canonicalId).toSet();
+          for (final person in roster) {
+            if (represented.add(canonicalId(person))) people.add(person);
+          }
+        }
+        include(stay.admissionDate, end, people, stay.roomNumber, stay.id);
       }
       if (patientStays.isEmpty) {
         include(
@@ -218,32 +264,57 @@ class MonthlyAttendanceData {
                     StayBilling.kolkataDay(patient.exitDate!).isAfter(today)
               ? StayBilling.kolkataDay(patient.exitDate!)
               : today,
-          rosterMap(
-            (patient.attendants ?? <AttendantModel>[]).map((a) => a.toMap()),
-          ),
+          roster,
           patient.roomNumber ?? patient.lobby ?? '',
+          '',
         );
       }
       if (intervals.isEmpty) continue;
       // Historical attendance may contain an attendant no longer in today's roster.
-      for (final entry in records.entries) {
+      for (final entry in recordsByPatient[patient.id] ?? const []) {
         final parts = entry.key.split('/');
-        if (parts.length < 5 ||
-            parts.first != 'attendant_attendance' ||
-            parts[3] != patient.id) {
+        final date = DateTime.tryParse(parts[2]);
+        final name = (entry.value['attendantName'] ?? entry.value['name'])
+            ?.toString();
+        if (date == null ||
+            !intervals.any((interval) => interval.contains(date))) {
           continue;
         }
-        final date = DateTime.tryParse(parts[2]);
-        final name = entry.value['attendantName']?.toString();
-        final identity = entry.value['attendantId']?.toString() ?? parts[4];
-        if (date != null &&
-            name != null &&
-            !attendantIntervals.containsKey(identity) &&
-            !attendantNames.containsValue(name) &&
-            intervals.any((interval) => interval.contains(date))) {
+        final rawId = entry.value['attendantId']?.toString() ?? parts[4];
+        final key = aliases[rawId] ?? rawId;
+        final matches = namesToIds[AttendanceRow.safeKey(name ?? rawId)];
+        final matchedId = _rosterId({
+          'name': name,
+          'aadhaarNumber':
+              entry.value['aadhaarNumber'] ?? entry.value['aadhaar_number'],
+        }, roster);
+        final rosterId = aliases[matchedId] ?? matchedId;
+        if (!ids.contains(key) &&
+            rosterId == null &&
+            (matches?.length ?? 0) > 1) {
+          continue;
+        }
+        final identity = ids.contains(key)
+            ? key
+            : rosterId ?? matches?.singleOrNull ?? key;
+        if (!attendantIntervals.containsKey(identity)) {
+          if (attendantNames.containsKey(identity) ||
+              name == null ||
+              pending.any((key) => attendantNames[key] == name)) {
+            continue;
+          }
           attendantIntervals[identity] = intervals;
           attendantNames[identity] = name;
         }
+        paths
+            .putIfAbsent(identity, () => {})
+            .putIfAbsent(parts[2], () => [])
+            .add(entry.key);
+      }
+      if (pending.isNotEmpty) {
+        debugPrint(
+          'Unresolved attendant identities for ${patient.id}: ${pending.length}',
+        );
       }
       final room = rooms.join(', ');
       result.add(
@@ -265,8 +336,10 @@ class MonthlyAttendanceData {
             attendantId: entry.key == attendantNames[entry.key]
                 ? null
                 : entry.key,
-            identityUnresolved: entry.key.startsWith('unresolved_'),
+            identityUnresolved: pending.contains(entry.key),
+            markPaths: paths[entry.key] ?? const {},
             allowLegacyNameFallback:
+                (namesToIds[AttendanceRow.safeKey(attendantNames[entry.key] ?? '')]?.length ?? 0) <= 1 &&
                 attendantNames.values
                     .where((name) => name == attendantNames[entry.key])
                     .length ==
@@ -281,18 +354,59 @@ class MonthlyAttendanceData {
   }
 }
 
+String? _rosterId(Map person, List<Map> roster) {
+  final id = person['id'];
+  if (id != null && roster.any((row) => row['id'] == id)) return id.toString();
+  String aadhaar(Map row) =>
+      (row['aadhaarNumber'] ?? '').toString().replaceAll(RegExp(r'\s'), '');
+  final number = aadhaar(person);
+  final byName = roster
+      .where((row) => row['name'] == person['name'])
+      .singleOrNull;
+  if (byName != null &&
+      (number.isEmpty ||
+          aadhaar(byName).isEmpty ||
+          aadhaar(byName) == number)) {
+    return byName['id']?.toString();
+  }
+  if (number.isEmpty) return null;
+  return roster
+      .where((row) => aadhaar(row) == number)
+      .singleOrNull?['id']
+      ?.toString();
+}
+
 /// A screen-local editing buffer. No network request occurs on a cell edit.
 class MonthlyAttendanceEditor {
   final MonthlyAttendanceData data;
   final Map<String, Map<String, dynamic>> dirty = {};
   bool saving = false;
   MonthlyAttendanceEditor(this.data);
-  Map<String, dynamic>? _record(AttendanceRow row, DateTime date) =>
-      dirty[row.path(date)] ??
-      data.records[row.path(date)] ??
-      (row.isAttendant && row.attendantId != null && row.allowLegacyNameFallback
-          ? data.records['attendant_attendance/daily/${StayBilling.dateKey(date)}/${row.patientId}/${AttendanceRow.safeKey(row.attendantName!)}']
-          : null);
+  Map<String, dynamic>? _record(AttendanceRow row, DateTime date) {
+    final path = row.path(date);
+    final edited = dirty[path];
+    if (edited != null) return edited;
+    final current = data.records[path];
+    final day = StayBilling.dateKey(date);
+    final marks = (row.markPaths[day] ?? const [])
+        .map((path) => data.records[path])
+        .nonNulls;
+    final legacy =
+        row.isAttendant &&
+            row.attendantId != null &&
+            row.allowLegacyNameFallback
+        ? data.records['attendant_attendance/daily/$day/${row.patientId}/${AttendanceRow.safeKey(row.attendantName!)}']
+        : null;
+    final known = [
+      if (current != null) current,
+      ...marks,
+      if (legacy != null) legacy,
+    ];
+    return known.where((mark) => mark['status'] == 'Present').firstOrNull ??
+        known.where((mark) => mark['status'] == 'Absent').firstOrNull ??
+        known.firstOrNull;
+  }
+
   String status(AttendanceRow row, DateTime date) =>
       _record(row, date)?['status']?.toString() ?? 'Unmarked';
   bool isDirty(AttendanceRow row, DateTime date) =>

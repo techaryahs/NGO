@@ -403,11 +403,13 @@ class StayHistoryService {
     // Keep adjoining transfer boundaries together when the shift date is corrected.
     for (final other in cycle.where((s) => s.id != stayId)) {
       final data = other.toMap();
-      if (!other.isActive &&
+      if (backendApi == null &&
+          !other.isActive &&
           (other.completedAt ?? other.updatedAt) == original.admissionDate) {
         data['completedAt'] = revised.admissionDate.millisecondsSinceEpoch;
       }
-      if (!original.isActive &&
+      if (backendApi == null &&
+          !original.isActive &&
           other.admissionDate == (original.completedAt ?? original.updatedAt)) {
         data['admissionDate'] = end.millisecondsSinceEpoch;
       }
@@ -429,7 +431,7 @@ class StayHistoryService {
     final revisedCycle = updatedStays
         .where((s) => StayBilling.cycleFor(s, patient) == cycleId)
         .toList();
-    for (final a in revisedCycle) {
+    for (final a in backendApi == null ? revisedCycle : const <StayModel>[]) {
       final aEnd = a.isActive
           ? a.expectedDischargeDate
           : a.completedAt ?? a.updatedAt;
