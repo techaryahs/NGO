@@ -6,6 +6,7 @@ import { config } from '../src/config/index.js';
 import { closePool, query } from '../src/db/index.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { runFirebaseImport } from '../src/importer/index.js';
+import { persistBilling, projectBilling } from '../src/services/billing.js';
 import { importerFixture } from './fixtures/importer-fixture.js';
 
 const enabled = process.env.RUN_IMPORTER_DB_TESTS === '1';
@@ -266,6 +267,41 @@ describe.skipIf(!enabled)('Firebase importer with disposable PostgreSQL 16', () 
     expect((await run()).committed).toBe(true);
     expect((await query('SELECT id,patient_id FROM patient_attendants')).rows).toEqual(attendants);
   });
+  it('does not inherit attendant windows when an imported stay ID changes cycle', async () => {
+    const stay = fixture.stays.audit_stay;
+    const person = { name: 'Synthetic Attendant' };
+    stay.cycleId = 'old-cycle';
+    stay.patientSnapshot = { attendants: [{ ...person, startDate: '2026-01-03', endDate: '2026-01-04' }] };
+    expect((await run()).committed).toBe(true);
+    const saved = async () => (await query('SELECT patient_snapshot FROM stays')).rows[0].patient_snapshot.attendants[0];
+    expect(await saved()).toMatchObject(stay.patientSnapshot.attendants[0]);
+    stay.cycleId = 'new-cycle';
+    stay.patientSnapshot = { attendants: [person] };
+    expect((await run()).committed).toBe(true);
+    expect((await saved()).startDate).toBe('2026-01-01');
+    expect(await saved()).not.toHaveProperty('endDate');
+  });
+
+  it('V3 preserves a legacy imported invoice with a missing segment and no receipts on its cycle', async () => {
+    const july = Date.UTC(2026, 6, 22, 6);
+    const invoice = { cycleId: String(july), total: 1200, finalized: true, segmentCharges: { 'stamp-stay': 1200 } };
+    fixture.patients.audit_patient.admissionBalances = { [july]: invoice };
+    fixture.patients.audit_patient.admissionDate = '2026-12-19T06:00:00Z';
+    fixture.stays.audit_stay.admissionDate = fixture.patients.audit_patient.admissionDate;
+    fixture.stays.audit_stay.cycleId = String(Date.parse(fixture.stays.audit_stay.admissionDate));
+    fixture.payments = {};
+    fixture.paymentHistory = {};
+    expect((await run()).committed).toBe(true);
+    const read = async () => (await query("SELECT * FROM patients WHERE id='audit_patient'")).rows[0];
+    const row = await read();
+    expect(row.admission_balances[july]).toMatchObject(invoice);
+    const projection = await projectBilling({ query } as any, row);
+    expect(projection.receipts).toHaveLength(0);
+    expect(projection.balances[july]).toMatchObject({ ...invoice, due: 1200 });
+    await persistBilling({ query } as any, projection);
+    expect((await read()).admission_balances[july]).toEqual(projection.balances[july]);
+  });
+
   it('does not manufacture imported stay or receipt cycles from placement timestamps', async () => {
     expect((await run()).committed).toBe(true);
     expect((await query('SELECT cycle_id FROM stays')).rows).toEqual([{ cycle_id: null }]);

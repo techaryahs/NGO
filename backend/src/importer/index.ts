@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { getClient } from '../db/index.js';
 import { attendantId } from '../db/identifiers.js';
 import { receiptCycle, projectBilling, persistBilling } from '../services/billing.js';
-import { episodeAdmission, prepareStaySnapshot } from '../services/attendant_roster.js';
+import { episodeAdmission, prepareStaySnapshot, snapshotCycle } from '../services/attendant_roster.js';
 
 export interface ImportOptions {
   filePath: string;
@@ -744,12 +744,14 @@ export async function runFirebaseImport(options: ImportOptions): Promise<ImportS
         let snapshot = s.patientSnapshot || {};
         if (Array.isArray(snapshot.attendants)) {
           await client.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE', [s.patientId]);
-          const previous = (await client.query(
+          const existing = (await client.query(
             'SELECT admission_date,cycle_id,patient_snapshot FROM stays WHERE id=$1 AND patient_id=$2 FOR UPDATE',
             [stayId, s.patientId],
           )).rows[0];
+          const incoming = { admission_date: admission, cycle_id: cycleId, patient_snapshot: snapshot };
+          const previous = existing && snapshotCycle(existing) === snapshotCycle(incoming) ? existing : undefined;
           snapshot = await prepareStaySnapshot(client, snapshot, {
-            patientId: s.patientId, admission: episodeAdmission({ admission_date: admission, cycle_id: cycleId, patient_snapshot: snapshot }),
+            patientId: s.patientId, admission: episodeAdmission(incoming),
             previous: previous?.patient_snapshot?.attendants,
             previousAdmission: previous && episodeAdmission(previous),
           });

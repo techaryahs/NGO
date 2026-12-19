@@ -13,12 +13,13 @@ function isStamped(person: any, admission: string): boolean {
   return calendarDate(person?.startDate) && person.startDate > admission;
 }
 
-function presentIdentities(payload: any): string[] {
+function markedIdentities(payload: any, includeAbsent = false): string[] {
+  const marked = (status: unknown) => status === 'Present' || (includeAbsent && status === 'Absent');
   if (payload?.attendantId || payload?.attendantName) {
-    return payload.status === 'Present' ? [payload.attendantId ?? payload.attendantName] : [];
+    return marked(payload.status) ? [payload.attendantId ?? payload.attendantName] : [];
   }
   return Object.entries<any>(payload ?? {}).flatMap(([key, mark]) =>
-    mark === 'Present' || mark?.status === 'Present' ? [mark?.attendantId ?? key] : []);
+    marked(mark?.status ?? mark) ? [mark?.attendantId ?? key] : []);
 }
 
 function marksFor(person: any, people: any[], marks: Set<string>) {
@@ -67,9 +68,14 @@ export async function repairAttendantStamps(log: RepairLogger) {
         const roster = (await client.query<{ id: string; name: string; created_at: Date }>(
           'SELECT id,name,created_at FROM patient_attendants WHERE patient_id=$1', [patientId],
         )).rows;
+        const lastMarked = new Map<string, string>();
         const records = (await client.query(`SELECT attendance_date::text AS day,payload FROM attendance_records
           WHERE patient_id=$1 AND kind='attendant_attendance' ORDER BY attendance_date`, [patientId])).rows
-          .map(row => ({ day: row.day as string, identities: new Set(presentIdentities(row.payload)) }));
+          .map(row => {
+            // Both Present and Absent establish activity. Unmarked is a cleared cell.
+            for (const key of markedIdentities(row.payload, true)) lastMarked.set(key, row.day);
+            return { day: row.day as string, identities: new Set(markedIdentities(row.payload)) };
+          });
         const changes: (Evidence & { marks: boolean; roster: boolean })[] = [];
         const skipped: (Evidence & { reason: string })[] = [];
         for (const stay of stays) {
@@ -85,8 +91,13 @@ export async function repairAttendantStamps(log: RepairLogger) {
             const onRoster = rosterAtAdmission(matchingRosterRow(person, roster), admission);
             const evidence = { stayId: stay.id, cycleId: stay.cycle_id, attendantId: person.id ?? null,
               attendantName: person.name, from: person.startDate, to: admission };
-            if (!marks && !onRoster) {
-              skipped.push({ ...evidence, reason: 'no_earlier_present_mark_or_admission_roster_row' });
+            const activeSinceStart = [person.id, ...snapshotIdentityAliases(person)].some(
+              key => (lastMarked.get(key) ?? '') >= person.startDate);
+            // A person can already be on file when they join a later episode.
+            // Only earlier Present evidence overrides actual activity from the stated start.
+            if (!marks && activeSinceStart) {
+              skipped.push({ ...evidence, reason: onRoster ? 'marked_since_start_without_earlier_present'
+                : 'no_earlier_present_mark_or_admission_roster_row' });
               return person;
             }
             changed = true;
@@ -146,7 +157,7 @@ export async function repairAttendantIdentities(log: RepairLogger) {
         const presentDays = new Map<string, Set<string>>();
         const records = (await client.query(`SELECT attendance_date::text AS day,payload FROM attendance_records
           WHERE patient_id=$1 AND kind='attendant_attendance'`, [patientId])).rows;
-        for (const record of records) for (const key of presentIdentities(record.payload)) {
+        for (const record of records) for (const key of markedIdentities(record.payload)) {
           const days = presentDays.get(key) ?? new Set<string>();
           days.add(record.day);
           presentDays.set(key, days);

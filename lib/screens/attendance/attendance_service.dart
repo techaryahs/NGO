@@ -8,6 +8,8 @@ import '../../services/service_locator.dart';
 import '../../utils/pricing_helper.dart';
 import '../../utils/stay_billing.dart';
 
+enum AttendanceSort { name, newestFirst }
+
 class AttendanceInterval {
   final DateTime start;
   final DateTime end;
@@ -30,6 +32,7 @@ class AttendantAttendanceSummary {
 class AttendanceRow {
   final String patientId;
   final String patientName;
+  final DateTime admissionDate;
   final String? registrationNumber;
   final String? attendantName;
   final String? attendantId;
@@ -41,6 +44,7 @@ class AttendanceRow {
   const AttendanceRow({
     required this.patientId,
     required this.patientName,
+    required this.admissionDate,
     this.registrationNumber,
     this.attendantName,
     this.attendantId,
@@ -78,7 +82,12 @@ class AttendanceRow {
 class MonthlyAttendanceData {
   final DateTime month;
   final Map<String, Map<String, dynamic>> records;
-  MonthlyAttendanceData(this.month, this.records);
+  final AttendanceSort sort;
+  MonthlyAttendanceData(
+    this.month,
+    this.records, {
+    this.sort = AttendanceSort.name,
+  });
   List<DateTime> get dates => List.generate(
     DateTime(month.year, month.month + 1, 0).day,
     (index) => DateTime(month.year, month.month, index + 1),
@@ -107,6 +116,10 @@ class MonthlyAttendanceData {
     }
     final sorted = [...patients]
       ..sort((a, b) {
+        if (sort == AttendanceSort.newestFirst) {
+          final cmp = b.admissionDate.compareTo(a.admissionDate);
+          if (cmp != 0) return cmp;
+        }
         final cmp = a.fullName.toLowerCase().compareTo(
           b.fullName.toLowerCase(),
         );
@@ -126,12 +139,18 @@ class MonthlyAttendanceData {
       final paths = <String, Map<String, List<String>>>{};
       final patientStays = byPatient[patient.id] ?? const <StayModel>[];
       final roster =
-          patient.attendants?.map((person) => person.toMap()).toList() ?? [];
-      final snapshots = patientStays
-          .map((stay) => stay.patientSnapshot['attendants'])
-          .whereType<List>()
-          .expand((people) => people.whereType<Map>())
-          .toList();
+          patient.attendants?.map((person) => person.toMap()).toList() ??
+          const <Map>[];
+      final snapshotsByCycle = <String, List<Map>>{};
+      for (final stay in patientStays) {
+        final people = stay.patientSnapshot['attendants'];
+        if (people is List) {
+          snapshotsByCycle
+              .putIfAbsent(StayBilling.cycleFor(stay, patient), () => [])
+              .addAll(people.whereType<Map>());
+        }
+      }
+      final snapshots = snapshotsByCycle.values.expand((people) => people);
       final aliases = <String, String>{};
       for (final person in snapshots) {
         final id = person['id']?.toString();
@@ -197,6 +216,8 @@ class MonthlyAttendanceData {
           final key = id ?? (ambiguous ? 'unresolved_${stayId}_$index' : name);
           if (ambiguous) pending.add(key);
           attendantNames[key] = rosterById[id]?['name']?.toString() ?? name;
+          // Membership determines visibility. Only the interval enables cells.
+          final windows = attendantIntervals.putIfAbsent(key, () => []);
           final from = DateTime.tryParse(person['startDate']?.toString() ?? '');
           final through = DateTime.tryParse(
             person['endDate']?.toString() ?? '',
@@ -212,15 +233,14 @@ class MonthlyAttendanceData {
           if (!eligible.end.isBefore(eligible.start) &&
               !eligible.end.isBefore(first) &&
               !eligible.start.isAfter(last)) {
-            attendantIntervals.putIfAbsent(key, () => []).add(eligible);
+            windows.add(eligible);
           }
         }
       }
 
       for (final stay in patientStays) {
-        final current =
-            StayBilling.cycleFor(stay, patient) ==
-            StayBilling.currentCycle(patient);
+        final cycle = StayBilling.cycleFor(stay, patient);
+        final current = cycle == StayBilling.currentCycle(patient);
         final ongoing =
             stay.isActive &&
             current &&
@@ -238,20 +258,28 @@ class MonthlyAttendanceData {
         final snapshot = stay.patientSnapshot['attendants'];
         final people = snapshot is List
             ? snapshot.whereType<Map>().toList()
-            : current
-            ? <Map>[...roster]
-            : stay.attendantLabels
-                  .map(
-                    (name) => {
-                      'name': name.replaceFirst(RegExp(r' \(.*\)$'), ''),
-                    },
-                  )
-                  .toList();
-        if (ongoing && snapshot is List) {
-          final represented = people.map(canonicalId).toSet();
-          for (final person in roster) {
-            if (represented.add(canonicalId(person))) people.add(person);
+            : <Map>[];
+        // A transfer may have recorded a window only on another segment of
+        // this episode. Prefer the segment's own association when available.
+        String? identity(Map person) =>
+            canonicalId(person) ?? person['name']?.toString();
+        final represented = people.map(identity).toSet();
+        for (final person in snapshotsByCycle[cycle] ?? const <Map>[]) {
+          if (person['startDate'] == null && person['endDate'] == null) {
+            continue;
           }
+          final id = identity(person);
+          if (id != null && represented.add(id)) people.add(person);
+        }
+        if (snapshot is! List || ongoing) {
+          final Iterable<Map> fallback = current
+              ? roster
+              : stay.attendantLabels.map(
+                  (name) => {'name': name.replaceFirst(RegExp(r' \(.*\)$'), '')},
+                );
+          people.addAll(
+            fallback.where((person) => !represented.contains(identity(person))),
+          );
         }
         include(stay.admissionDate, end, people, stay.roomNumber, stay.id);
       }
@@ -321,6 +349,7 @@ class MonthlyAttendanceData {
         AttendanceRow(
           patientId: patient.id,
           patientName: patient.fullName,
+          admissionDate: patient.admissionDate,
           registrationNumber: patient.registrationNumber,
           room: room,
           intervals: intervals,
@@ -331,6 +360,7 @@ class MonthlyAttendanceData {
           AttendanceRow(
             patientId: patient.id,
             patientName: patient.fullName,
+            admissionDate: patient.admissionDate,
             registrationNumber: patient.registrationNumber,
             attendantName: attendantNames[entry.key] ?? entry.key,
             attendantId: entry.key == attendantNames[entry.key]
@@ -382,23 +412,22 @@ class MonthlyAttendanceEditor {
   final Map<String, Map<String, dynamic>> dirty = {};
   bool saving = false;
   MonthlyAttendanceEditor(this.data);
-  Map<String, dynamic>? _record(AttendanceRow row, DateTime date) {
+  Map<String, dynamic>? _storedRecord(AttendanceRow row, DateTime date) {
     final path = row.path(date);
-    final edited = dirty[path];
-    if (edited != null) return edited;
     final current = data.records[path];
+    // Bulk saves merge keys. A canonical Unmarked is an explicit clear,
+    // even if an obsolete alias still has a Present record for this day.
+    if (current != null) return current;
+    if (!row.isAttendant) return null;
     final day = StayBilling.dateKey(date);
     final marks = (row.markPaths[day] ?? const [])
         .map((path) => data.records[path])
         .nonNulls;
     final legacy =
-        row.isAttendant &&
-            row.attendantId != null &&
-            row.allowLegacyNameFallback
+        row.attendantId != null && row.allowLegacyNameFallback
         ? data.records['attendant_attendance/daily/$day/${row.patientId}/${AttendanceRow.safeKey(row.attendantName!)}']
         : null;
     final known = [
-      if (current != null) current,
       ...marks,
       if (legacy != null) legacy,
     ];
@@ -408,7 +437,17 @@ class MonthlyAttendanceEditor {
   }
 
   String status(AttendanceRow row, DateTime date) =>
-      _record(row, date)?['status']?.toString() ?? 'Unmarked';
+      (dirty[row.path(date)] ?? _storedRecord(row, date))?['status']?.toString() ??
+      'Unmarked';
+
+  void cycle(AttendanceRow row, DateTime date) {
+    // Resolve at tap time so a second tap sees the previous unsaved edit.
+    edit(row, date, switch (status(row, date)) {
+      'Present' => 'Absent',
+      'Absent' => 'Unmarked',
+      _ => 'Present',
+    });
+  }
   bool isDirty(AttendanceRow row, DateTime date) =>
       dirty.containsKey(row.path(date));
   void edit(AttendanceRow row, DateTime date, String status) {
@@ -417,12 +456,13 @@ class MonthlyAttendanceEditor {
       throw ArgumentError('Invalid attendance status');
     }
     final path = row.path(date);
-    if ((data.records[path]?['status'] ?? 'Unmarked') == status) {
+    final stored = _storedRecord(row, date);
+    if ((stored?['status'] ?? 'Unmarked') == status) {
       dirty.remove(path);
       return;
     }
     dirty[path] = {
-      ...?_record(row, date),
+      ...?stored,
       'patientId': row.patientId,
       'patientName': row.patientName,
       if (row.isAttendant) 'attendantName': row.attendantName,
@@ -598,7 +638,11 @@ class AttendanceService {
 
   bool get isPostgres => _backendApi != null || _db == null;
 
-  Future<MonthlyAttendanceData> loadMonth(DateTime month) async {
+  Future<MonthlyAttendanceData> loadMonth(
+    DateTime month, {
+    AttendanceSort sort = AttendanceSort.name,
+    bool allowCacheFallback = true,
+  }) async {
     final first = StayBilling.dateKey(DateTime(month.year, month.month, 1));
     final last = StayBilling.dateKey(DateTime(month.year, month.month + 1, 0));
     final values = isPostgres
@@ -608,12 +652,14 @@ class AttendanceService {
                   kind: 'attendance',
                   startKey: first,
                   endKey: last,
+                  allowCacheFallback: allowCacheFallback,
                 ),
             (_backendApi ?? ServiceLocator().backendApiService)
                 .getAttendanceRange(
                   kind: 'attendant_attendance',
                   startKey: first,
                   endKey: last,
+                  allowCacheFallback: allowCacheFallback,
                 ),
           ])
         : await Future.wait<dynamic>([
@@ -650,6 +696,6 @@ class AttendanceService {
         }
       }
     }
-    return MonthlyAttendanceData(month, records);
+    return MonthlyAttendanceData(month, records, sort: sort);
   }
 }

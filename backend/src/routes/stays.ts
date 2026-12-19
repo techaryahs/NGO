@@ -463,7 +463,17 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
     const editedAdmission = body.admissionDate == null ? new Date(old.admission_date) : new Date(body.admissionDate);
     if (!Number.isFinite(editedAdmission.getTime())) throw httpError(400, 'Invalid stay admission date');
     const changedAdmission = editedAdmission.getTime() !== new Date(old.admission_date).getTime();
-    const sentAttendants = body.patientSnapshot?.attendants;
+    // The URL identifies the stay being edited. A cached snapshot from
+    // another admission cannot supply that stay's roster or its windows.
+    let sentAttendants = body.patientSnapshot?.attendants;
+    if (Array.isArray(sentAttendants)) {
+      const owner = stayCycle(old, patient);
+      if ([body.cycleId, body.patientSnapshot?.admissionDate].some(cycle => cycle != null && String(cycle) !== owner)) {
+        request.log.warn({ event: 'foreign_attendant_snapshot', stayId: id, cycleId: owner },
+          'Retained own episode attendants while applying stay edits');
+        sentAttendants = undefined;
+      }
+    }
     body = { ...formatStay(old), ...body };
     if (old.status !== 'completed' && body.status === 'completed' && body.completedAt == null) body.completedAt = Date.now();
     const editedCompletion = body.completedAt == null ? null : new Date(body.completedAt);

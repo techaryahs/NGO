@@ -8,7 +8,7 @@ import { formatStay, insertStayWithClient, RawStayRow } from './stays.js';
 import { refreshRoomOccupancy } from '../db/occupancy.js';
 import { collectionPage, cursorDateSql, parseCollectionCursor } from '../pagination.js';
 import { createHash } from 'node:crypto';
-import { persistBilling, projectBilling, dayKey, nextDay, checkoutEnd } from '../services/billing.js';
+import { persistBilling, projectBilling, dayKey, nextDay, checkoutEnd, stayCycle } from '../services/billing.js';
 import { ambiguousRosterRows, attendantAliasMap, matchingRosterRow, newAttendantRosterId, prepareStaySnapshot, provisionalAttendantId } from '../services/attendant_roster.js';
 import { adoptPendingPhotos } from '../services/photo_staging.js';
 import { lobbyFloor } from '../services/placement.js';
@@ -290,6 +290,8 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
       roomId?: string;
       floor?: string;
       search?: string;
+      admissionFrom?: string;
+      admissionTo?: string;
       limit?: string;
       offset?: string;
       cursor?: string;
@@ -316,6 +318,16 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
       conditions.push(`(p.full_name ILIKE $${idx} OR p.search_key ILIKE $${idx} OR p.registration_number ILIKE $${idx})`);
       params.push(`%${q.search}%`);
       idx++;
+    }
+    if (q.admissionFrom !== undefined || q.admissionTo !== undefined) {
+      const [from, to] = [q.admissionFrom, q.admissionTo].map(value =>
+        typeof value === 'string' && /^-?\d+$/.test(value) ? new Date(Number(value)) : new Date(NaN)
+      );
+      if (!(from < to)) {
+        throw httpError(400, 'admissionFrom and admissionTo must be integer epoch milliseconds with admissionFrom < admissionTo');
+      }
+      conditions.push(`p.admission_date >= $${idx++}::timestamptz AND p.admission_date < $${idx++}::timestamptz`);
+      params.push(from, to);
     }
 
     const limit = q.limit ? parseInt(q.limit, 10) : 500;
@@ -1234,7 +1246,11 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
         const rooms = (await client.query('SELECT * FROM rooms WHERE id=ANY($1::varchar[]) ORDER BY id FOR UPDATE',
           [[...new Set(activeStays.rows.map(s => s.room_id))]])).rows;
         const previous = (await client.query<RawAttendantRow>('SELECT * FROM patient_attendants WHERE patient_id=$1', [id])).rows;
-        const currentStays = (await client.query("SELECT * FROM stays WHERE patient_id=$1 AND status='active' ORDER BY id FOR UPDATE", [id])).rows;
+        // Before a registration correction, the locked patient's original
+        // cycle still owns its placements. A NULL cycle_id is not a wildcard.
+        const currentCycle = String(new Date(existing.rows[0].admission_date).getTime());
+        const currentStays = (await client.query("SELECT * FROM stays WHERE patient_id=$1 AND status='active' ORDER BY id FOR UPDATE", [id])).rows
+          .filter(stay => stayCycle(stay, existing.rows[0]) === currentCycle);
         const aliases = attendantAliasMap(previous, currentStays.flatMap(stay => stay.patient_snapshot?.attendants ?? []));
         const explicitIds = body.attendants.flatMap((att: any) => att.id == null ? [] : [att.id]);
         if (new Set(explicitIds).size !== explicitIds.length) throw httpError(400, 'Duplicate attendant identity');
@@ -1260,7 +1276,9 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
         for (const attendantId of retained.keys()) ids.add(attendantId);
         const foreign = await client.query('SELECT id FROM patient_attendants WHERE id=ANY($1::varchar[]) AND patient_id<>$2', [[...ids], id]);
         if (foreign.rowCount) throw httpError(409, 'Attendant belongs to another patient');
-        await client.query('DELETE FROM patient_attendants WHERE patient_id=$1 AND NOT (id=ANY($2::varchar[]))', [id, [...ids]]);
+        const removed = await client.query<{ id: string }>(
+          'DELETE FROM patient_attendants WHERE patient_id=$1 AND NOT (id=ANY($2::varchar[])) RETURNING id', [id, [...ids]]);
+        const endRemoved = new Set(removed.rows.map(row => row.id));
         attendants.push(...retained.values());
         for (const att of submitted) {
           const attRes = await client.query<RawAttendantRow>(
@@ -1289,9 +1307,8 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
           if (!attRes.rowCount) throw httpError(409, 'Attendant belongs to another patient');
           attendants.push(attRes.rows[0]);
         }
-        const currentCycle = String(new Date(existing.rows[0].admission_date).getTime());
         const countedRooms = new Set<string>();
-        for (const stay of currentStays.filter(s => s.cycle_id == null || s.cycle_id === currentCycle)) {
+        for (const stay of currentStays) {
           const saved = stay.patient_snapshot?.attendants;
           const prior = Array.isArray(saved) ? saved : previous;
           const resolved = prior.map((person: any) => {
@@ -1303,7 +1320,8 @@ export async function patientRoutes(fastify: FastifyInstance, _opts: FastifyPlug
               retained.has(att.id) ? { id: att.id, name: att.name } : att),
           }, {
             patientId: id, admission: updatedPatient.rows[0].admission_date,
-            previousAdmission: existing.rows[0].admission_date, previous: resolved, endRemoved: true,
+            previousAdmission: existing.rows[0].admission_date, previous: resolved, endRemoved,
+            registrationEdit: registrationChanged,
           });
           await client.query(`UPDATE stays SET patient_snapshot=$2::jsonb,
             attendant_count=$3,attendant_labels=$4::jsonb,updated_at=CURRENT_TIMESTAMP WHERE id=$1`,

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { buildApp } from '../src/app.js';
 import { getClient, pool, query } from '../src/db/index.js';
 import { runMigrations } from '../src/db/migrate.js';
-import { dayKey, projectBilling } from '../src/services/billing.js';
+import { dayKey, persistBilling, projectBilling } from '../src/services/billing.js';
 import { repairAttendantIdentities, repairAttendantStamps } from '../src/services/attendant_repair.js';
 import { repairStayTimelines } from '../src/services/timeline_repair.js';
 import { insertStayWithClient } from '../src/routes/stays.js';
@@ -38,6 +38,9 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
     await query("UPDATE stays SET patient_snapshot=jsonb_set(patient_snapshot,'{attendants}',$2::jsonb) WHERE id=$1",
       [id, JSON.stringify(people)]);
   }
+
+  const snapshotText = async (id = 'stamp-stay') =>
+    (await query('SELECT patient_snapshot::text AS bytes FROM stays WHERE id=$1', [id])).rows[0].bytes;
 
   async function record(date: string, kind: string, payload: any, id = patientId) {
     await query('INSERT INTO attendance_records(id,patient_id,attendance_date,kind,payload) VALUES($1,$2,$3,$4,$5)',
@@ -253,6 +256,241 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
     expect((await roster()).map((person: any) => person.startDate)).toEqual([date, date, deliberate]);
   });
 
+  const late = { ...helper, startDate: '2026-11-20', identityAliases: ['legacy-helper'] };
+  async function stamped() {
+    await create(at(9));
+    await createdOn(helper.id, '2026-11-12');
+    await snapshot([late]);
+  }
+
+  it('T1 re-anchors an entirely hidden attendant and logs the original and corrected days', async () => {
+    await stamped();
+    await record(late.startDate, 'attendant_attendance', {
+      [helper.id]: { status: 'Unmarked' }, [joiner.id]: 'Present',
+    });
+    const log = logger();
+    expect(await repairAttendantStamps(log)).toEqual({ repaired: 1, skipped: 0, failed: 0 });
+    expect(await roster()).toEqual([{ ...late, startDate: '2026-11-09' }]);
+    expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'attendant_repaired', patientId,
+      changes: [expect.objectContaining({ attendantId: helper.id, from: late.startDate, to: '2026-11-09' })],
+    }), expect.any(String));
+  });
+
+  it.each([
+    [late.startDate, { [helper.id]: 'Absent' }],
+    [late.startDate, { [helper.id]: { status: 'Present' } }],
+    ['2026-11-22', { 'legacy-helper': { status: 'Present' } }],
+    ['2026-11-21', { attendantId: 'legacy-helper', status: 'Present' }],
+  ] as const)('T2 preserves a late joiner marked on %s by ID or alias (%j)', async (day, payload) => {
+    await stamped();
+    await record(day, 'attendant_attendance', payload);
+    expect(await repairAttendantStamps(logger())).toEqual({ repaired: 0, skipped: 1, failed: 0 });
+    expect(await roster()).toEqual([late]);
+  });
+
+  it('T3 earlier Present evidence still wins even with later marks', async () => {
+    await stamped();
+    for (const day of ['2026-11-10', '2026-11-21']) {
+      await record(day, 'attendant_attendance', { [helper.id]: { status: 'Present' } });
+    }
+    expect((await repairAttendantStamps(logger())).repaired).toBe(1);
+    expect((await roster())[0].startDate).toBe('2026-11-09');
+  });
+
+  it('T2 a pre-existing roster row alone cannot override a marked late arrival', async () => {
+    await stamped();
+    await createdOn(helper.id, '2026-11-01');
+    await record(late.startDate, 'attendant_attendance', { 'legacy-helper': { status: 'Absent' } });
+    expect((await repairAttendantStamps(logger())).repaired).toBe(0);
+    expect(await roster()).toEqual([late]);
+  });
+
+  it('T4 excludes a denylisted patient with no marks', async () => {
+    await create(at(9), [helper], '-Ozqd9YQ5zcYTreXw0A0');
+    await snapshot([late]);
+    const before = await stay();
+    expect(await repairAttendantStamps(logger())).toEqual({ repaired: 0, skipped: 0, failed: 0 });
+    expect(await stay()).toEqual(before);
+  });
+
+  it('T5 a second sweep repairs nothing', async () => {
+    await stamped();
+    expect((await repairAttendantStamps(logger())).repaired).toBe(1);
+    expect(await repairAttendantStamps(logger())).toEqual({ repaired: 0, skipped: 0, failed: 0 });
+  });
+
+  it('T6 patient PUT cannot inherit a completed same-day window from another cycle', async () => {
+    await create(at(9));
+    await query(`INSERT INTO stays SELECT (jsonb_populate_record(s, $1::jsonb)).*
+      FROM stays s WHERE id='stamp-stay'`, [JSON.stringify({
+      id: 'other-cycle', cycle_id: String(at(20)), status: 'completed',
+      admission_date: new Date(at(20)), completed_at: new Date(at(20, 8)),
+      patient_snapshot: { admissionDate: at(20), attendants: [{ ...late, endDate: late.startDate }] },
+    })]);
+    const response = await send('PUT', patientPath, { attendants: [helper] });
+    expect(response.statusCode, response.body).toBe(200);
+    expect((await roster())[0].startDate).toBe('2026-11-09');
+    expect((await roster())[0]).not.toHaveProperty('endDate');
+    expect((await roster('other-cycle'))[0].startDate).toBe(late.startDate);
+  });
+
+  const july = Date.UTC(2026, 6, 22, 6);
+  const december = Date.UTC(2026, 11, 19, 6);
+  const julyWindow = { ...helper, startDate: '2026-07-22', endDate: '2026-07-25' };
+  const decemberWindow = { ...helper, startDate: '2026-12-19', endDate: '2026-12-21' };
+
+  async function twoEpisodes() {
+    await create(july);
+    await snapshot([julyWindow]);
+    const discharged = await send('PUT', stayPath, { status: 'completed', completedAt: Date.UTC(2026, 6, 26, 6) });
+    expect(discharged.statusCode, discharged.body).toBe(200);
+    const original = await snapshotText();
+    const rejoin = await send('POST', `${patientPath}/rejoin`, {
+      requestId: 'december', registrationDate: december, roomId: 'lobby:december',
+      roomNumber: 'december', roomType: 'lobby', exitDate: null, exitDateUnconfirmed: true,
+    });
+    expect(rejoin.statusCode, rejoin.body).toBe(201);
+    expect((await roster('december'))[0].startDate).toBe(decemberWindow.startDate);
+    expect(await snapshotText()).toBe(original);
+    return original;
+  }
+
+  it('V1 rejoin, December stay PUT and patient PUT leave the July snapshot byte-identical', async () => {
+    const original = await twoEpisodes();
+    const edit = await send('PUT', '/stays/december', {
+      cycleId: String(december), patientSnapshot: { admissionDate: december, attendants: [decemberWindow] },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect(await snapshotText()).toBe(original);
+    const updated = await send('PUT', patientPath, { attendants: [decemberWindow] });
+    expect(updated.statusCode, updated.body).toBe(200);
+    expect((await roster('december'))[0]).toMatchObject(decemberWindow);
+    expect(await snapshotText()).toBe(original);
+  });
+
+  it('V1 patient PUT respects snapshot ownership on a legacy active stay without cycle_id', async () => {
+    const original = await twoEpisodes();
+    // Reconstructed legacy placement: only the snapshot identifies its admission.
+    await query("UPDATE stays SET cycle_id=NULL,status='active',completed_at=NULL WHERE id='stamp-stay'");
+    const edit = await send('PUT', patientPath, { attendants: [decemberWindow] });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await roster('december'))[0]).toMatchObject(decemberWindow);
+    expect(await snapshotText()).toBe(original);
+  });
+
+  it('V1 stay PUT with a foreign episode snapshot preserves the target window and saves local edits', async () => {
+    const original = await twoEpisodes();
+    const edit = await send('PUT', stayPath, { notes: 'Local note',
+      patientSnapshot: { admissionDate: december, attendants: [decemberWindow] } });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await stay()).notes).toBe('Local note');
+    expect(await snapshotText()).toBe(original);
+  });
+
+  it.each([true, false])('V1 registration backdate moves an entry-day default with its own anchor (roster submitted %s)', async submitRoster => {
+    await create(december);
+    await createdOn(helper.id, '2026-12-19T06:00:00Z');
+    expect((await roster())[0].startDate).toBe('2026-12-19');
+    const edit = await send('PUT', patientPath, { registrationDate: july, ...(submitRoster ? { attendants: [helper] } : {}) });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await stay()).cycle_id).toBe(String(july));
+    expect((await roster())[0].startDate).toBe('2026-07-22');
+  });
+
+  it('V1 a registration correction preserves a separately chosen arrival and end', async () => {
+    await create(at(9), []);
+    const arrival = { ...helper, startDate: '2026-11-12', endDate: '2026-11-16' };
+    expect((await send('PUT', patientPath, { attendants: [arrival] })).statusCode).toBe(200);
+    const edit = await send('PUT', patientPath, { registrationDate: july, attendants: [helper] });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await roster())[0]).toMatchObject(arrival);
+  });
+
+  it('V3 deleting the last historical stay leaves an unreceipted invoice indistinguishable from import', async () => {
+    await twoEpisodes();
+    const invoice = { cycleId: String(july), total: 1200, finalized: true, segmentCharges: { 'stamp-stay': 1200 } };
+    await query('UPDATE patients SET admission_balances=$2 WHERE id=$1', [patientId, { [july]: invoice }]);
+    expect((await send('DELETE', stayPath)).statusCode).toBe(200);
+    expect(await stay()).toBeUndefined();
+    const row = await patient();
+    expect(row.admission_balances[july]).toEqual(invoice);
+    const projection = await projectBilling({ query } as any, row);
+    expect(projection.receipts).toHaveLength(0);
+    expect(projection.balances[july]).toMatchObject({ ...invoice, due: 1200 });
+    await persistBilling({ query } as any, projection);
+    expect((await patient()).admission_balances[july]).toEqual(projection.balances[july]);
+  });
+
+  it('V5 a carried end matching the new admission must not close its open window', async () => {
+    await create(at(23));
+    const open = await snapshotText();
+    const edit = await send('PUT', stayPath, { patientSnapshot: {
+      admissionDate: at(8), attendants: [{ ...helper, startDate: '2026-11-08', endDate: '2026-11-23' }],
+    } });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect(await snapshotText()).toBe(open);
+    expect((await roster())[0]).not.toHaveProperty('endDate');
+  });
+
+  it('V5 later profile edit keeps November snapshot-only history and a live roster window open', async () => {
+    await create(at(23));
+    const history = { ...joiner, startDate: '2026-11-23', relation: 'Brother', identityAliases: ['prior-id'] };
+    const closed = { ...undated, startDate: '2026-11-23', endDate: '2026-11-26' };
+    await snapshot([{ ...helper, startDate: '2026-11-23' }, history, closed]);
+    const result = await send('PUT', patientPath, { attendants: [{ ...helper, relation: 'Parent' }] });
+    expect(result.statusCode, result.body).toBe(200);
+    const people = await roster();
+    expect(people[0]).not.toHaveProperty('endDate');
+    expect(people.slice(1)).toEqual([history, closed]);
+    expect((await send('PUT', patientPath, { attendants: [] })).statusCode).toBe(200);
+    const after = await roster();
+    expect(after[0]).toEqual({ ...people[0], endDate: dayKey(Date.now()) });
+    expect(after.slice(1)).toEqual([history, closed]);
+  });
+
+  it('T7 preserves explicit same-episode arrival and end days through a name edit', async () => {
+    await create(at(9), []);
+    const dates = { startDate: '2026-11-12', endDate: '2026-11-14' };
+    for (const person of [{ ...helper, ...dates }, { ...helper, name: 'Corrected' }]) {
+      const response = await send('PUT', patientPath, { attendants: [person] });
+      expect(response.statusCode, response.body).toBe(200);
+      expect((await roster())[0]).toMatchObject({ ...dates, name: person.name });
+    }
+  });
+
+  it('T8 rejoin and an ordinary edit keep the new window open and the old window closed', async () => {
+    await create(at(8));
+    const ended = { ...helper, startDate: '2026-11-08', endDate: '2026-11-09' };
+    await snapshot([ended]);
+    expect((await send('PUT', stayPath, { status: 'completed', completedAt: at(9) })).statusCode).toBe(200);
+    const rejoin = await send('POST', `${patientPath}/rejoin`, {
+      requestId: 'carried', registrationDate: at(20), roomId: 'lobby:carried', roomNumber: 'carried',
+      roomType: 'lobby', exitDate: null, exitDateUnconfirmed: true,
+    });
+    expect(rejoin.statusCode, rejoin.body).toBe(201);
+    const open = (await roster('carried'))[0];
+    expect(open.startDate).toBe('2026-11-20');
+    expect(open).not.toHaveProperty('endDate');
+    // A snapshot-only association is absent from the live roster sent by the editor.
+    await snapshot([open, { ...joiner, startDate: open.startDate }], 'carried');
+    expect((await send('PUT', patientPath, { attendants: [helper] })).statusCode).toBe(200);
+    const edited = await roster('carried');
+    expect(edited).toHaveLength(2);
+    for (const person of edited) expect(person).not.toHaveProperty('endDate');
+    expect(await roster()).toEqual([ended]);
+  });
+
+  it('T9 removing a live roster member closes only their window on the day of removal', async () => {
+    await create(at(9), [helper, joiner]);
+    const response = await send('PUT', patientPath, { attendants: [joiner] });
+    expect(response.statusCode, response.body).toBe(200);
+    const people = await roster();
+    expect(people.find((p: any) => p.id === helper.id)).toMatchObject({
+      startDate: '2026-11-09', endDate: dayKey(Date.now()),
+    });
+    expect(people.find((p: any) => p.id === joiner.id)).not.toHaveProperty('endDate');
+  });
+
   it.each(['id', 'name'])('S4 sweep accepts earlier Present marks keyed by %s and reports unsupported dates', async (key) => {
     await create(at(9), [helper, joiner, undated]);
     await createdOn(helper.id, '2026-11-12');
@@ -263,6 +501,7 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
     await record('2026-11-10', 'attendant_attendance', {
       [key === 'id' ? helper.id : helper.name]: { status: 'Present' }, [joiner.id]: { status: 'Absent' },
     });
+    await record('2026-11-20', 'attendant_attendance', { [joiner.id]: 'Present' });
     const log = logger();
     expect(await repairAttendantStamps(log)).toEqual({ repaired: 1, skipped: 1, failed: 0 });
     expect(await roster()).toEqual([{ ...original[0], startDate: '2026-11-09' }, original[1], undated]);
@@ -278,6 +517,7 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
     await createdOn(helper.id, '2026-11-09');
     await createdOn(joiner.id, '2026-11-12');
     await snapshot([{ ...helper, startDate: '2026-11-20' }, { ...joiner, startDate: '2026-11-20' }]);
+    await record('2026-11-21', 'attendant_attendance', { [joiner.id]: 'Present' });
     const balance = { [at(9)]: { finalized: true, total: 1000 } };
     await query('UPDATE patients SET admission_balances=$2 WHERE id=$1', [patientId, balance]);
     const excluded = '-Ozqd9YQ5zcYTreXw0A0';

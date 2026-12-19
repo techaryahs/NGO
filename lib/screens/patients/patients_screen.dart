@@ -6,11 +6,13 @@ import '../../models/bed_model.dart';
 import '../../models/stay_model.dart';
 import '../../utils/bed_helper.dart';
 import '../../utils/pricing_helper.dart';
+import '../../utils/stay_billing.dart';
 import 'widgets/patient_card.dart';
 import 'widgets/add_patient_dialog.dart';
 import 'widgets/payment_dialog.dart';
 import 'patient_profile_screen.dart';
 import 'utils/patient_info_download.dart';
+import 'utils/patient_workbook.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:excel/excel.dart' hide Border;
 import 'package:intl/intl.dart';
@@ -27,11 +29,13 @@ class PatientsScreen extends StatefulWidget {
 class _PatientsScreenState extends State<PatientsScreen> {
   final _searchController = TextEditingController();
   late final Stream<List<PatientModel>> _patientsStream;
+  Stream<List<PatientModel>>? _patientsListStream;
   late final Stream<List<RoomModel>> _roomsStream;
   static const _pageSize = 25;
   int _visiblePatients = _pageSize;
   final Set<String> _locallyDeletedPatientIds = <String>{};
   final Map<String, Map<String, dynamic>> _pendingRejoinRequests = {};
+  bool _downloading = false;
 
   String? _notesWithoutPlacement(String? notes) {
     final retained = (notes ?? '')
@@ -49,6 +53,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
 
   String _selectedFilter = 'all'; // 'all', 'active', 'inactive', 'discharged'
   String _searchQuery = '';
+  DateTime? _admittedOn;
 
   @override
   void initState() {
@@ -63,6 +68,38 @@ class _PatientsScreenState extends State<PatientsScreen> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickAdmissionDate() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _admittedOn ?? today,
+      firstDate: DateTime(1900),
+      lastDate: today,
+    );
+    if (picked != null && mounted) {
+      _setAdmissionDate(picked);
+    }
+  }
+
+  void _setAdmissionDate(DateTime? date) {
+    if (date == _admittedOn) return;
+    final start = date == null
+        ? null
+        : DateTime(date.year, date.month, date.day);
+    final end = date == null
+        ? null
+        : DateTime(date.year, date.month, date.day + 1);
+    setState(() {
+      _admittedOn = date;
+      _visiblePatients = _pageSize;
+      _patientsListStream = ServiceLocator().patientService
+          .getPatientsListStream(
+            admissionFrom: start?.millisecondsSinceEpoch,
+            admissionTo: end?.millisecondsSinceEpoch,
+          );
+    });
   }
 
   void _showAddPatientDialog() {
@@ -843,46 +880,63 @@ class _PatientsScreenState extends State<PatientsScreen> {
     }
   }
 
-  String _displayPatientStatus(PatientModel patient) {
-    final status = patient.status.toLowerCase();
-    if (status == 'active' || status == 'paid') return 'Active';
-    if (status == 'inactive') return 'Inactive';
-    if (status == 'discharged') return 'Discharged';
-    return patient.status;
-  }
-
-  String _formatPatientDate(DateTime? date) {
-    if (date == null || date.millisecondsSinceEpoch == 0) return '';
-    return DateFormat('dd/MM/yyyy').format(date);
-  }
-
-  String _formatAssignedBeds(PatientModel patient) {
-    final beds = patient.bedLabels;
-    if (beds == null || beds.isEmpty) return '';
-
-    return beds
-        .map(
-          (bed) => BedHelper.getBedDisplayName(
-            bed.toString().trim(),
-            roomIdentifier: patient.roomNumber,
+  Future<DateTimeRange?> _chooseAttendanceRange() async {
+    final today = StayBilling.kolkataDay(DateTime.now());
+    final format = DateFormat('d MMM yyyy');
+    final presets = {
+      for (final months in [1, 2, 12])
+        months: attendancePeriodEnding(today, months),
+    };
+    final choice = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Attendance for all patients'),
+        children: [
+          for (final entry in presets.entries)
+            ListTile(
+              leading: const Icon(Icons.calendar_month_outlined),
+              title: Text(switch (entry.key) {
+                1 => '1 month',
+                2 => '2 months',
+                _ => '1 year',
+              }),
+              subtitle: Text(
+                '${format.format(entry.value.start)} – ${format.format(today)}',
+              ),
+              onTap: () => Navigator.pop(context, entry.key),
+            ),
+          ListTile(
+            leading: const Icon(Icons.date_range_outlined),
+            title: const Text('Custom date range'),
+            onTap: () => Navigator.pop(context, 0),
           ),
-        )
-        .toSet()
-        .join(', ');
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return null;
+    if (choice != 0) return presets[choice];
+    return showDateRangePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: DateTime(2100, 12, 31),
+      helpText: 'Select attendance dates',
+    );
   }
 
   Future<void> _downloadPatientsInfoByStatus(
     List<PatientModel> patients,
     String statusFilter,
   ) async {
+    final attendance = statusFilter == 'attendance';
+    final range = attendance ? await _chooseAttendanceRange() : null;
+    if (!mounted || (attendance && range == null)) return;
     final statusLabel = _downloadStatusLabel(statusFilter);
-    final selectedPatients =
-        patients
-            .where((patient) => _matchesDownloadStatus(patient, statusFilter))
-            .toList()
-          ..sort((a, b) => a.fullName.compareTo(b.fullName));
-
-    if (selectedPatients.isEmpty) {
+    final selectedPatients = attendance
+        ? patients
+        : patients
+              .where((patient) => _matchesDownloadStatus(patient, statusFilter))
+              .toList();
+    if (!attendance && selectedPatients.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('No ${statusLabel.toLowerCase()} patients to download'),
@@ -891,159 +945,38 @@ class _PatientsScreenState extends State<PatientsScreen> {
       return;
     }
 
+    setState(() => _downloading = true);
     try {
-      final currencyFmt = NumberFormat.currency(
-        symbol: 'Rs ',
-        decimalDigits: 0,
-      );
-      final excel = Excel.createExcel();
-
-      if (excel.tables.containsKey('Sheet1')) {
-        excel.delete('Sheet1');
-      }
-
-      final patientSheet = excel['$statusLabel Patients'];
-      patientSheet.appendRow([
-        TextCellValue('Sr No'),
-        TextCellValue('Patient Name'),
-        TextCellValue('Patient ID'),
-        TextCellValue('Registration Number'),
-        TextCellValue('Status'),
-        TextCellValue('Age'),
-        TextCellValue('Gender'),
-        TextCellValue('Date of Birth'),
-        TextCellValue('Contact Number'),
-        TextCellValue('Emergency Contact Name'),
-        TextCellValue('Emergency Contact Number'),
-        TextCellValue('Medical Condition'),
-        TextCellValue('Room Number'),
-        TextCellValue('Floor'),
-        TextCellValue('Assigned Beds'),
-        TextCellValue('Admission Date'),
-        TextCellValue('Aadhaar Number'),
-        TextCellValue('PAN Card Number'),
-        TextCellValue('Notes'),
-        TextCellValue('Total Amount'),
-        TextCellValue('Paid Amount'),
-        TextCellValue('Pending Amount'),
-        TextCellValue('Payment Status'),
-        TextCellValue('Attendants'),
-      ]);
-
-      for (int i = 0; i < selectedPatients.length; i++) {
-        final patient = selectedPatients[i];
-        final attendants = patient.attendants ?? [];
-        final totalAmount =
-            patient.advanceBilledAmount + patient.attendanceCharges;
-
-        patientSheet.appendRow([
-          TextCellValue('${i + 1}'),
-          TextCellValue(patient.fullName),
-          TextCellValue(patient.id),
-          TextCellValue(patient.registrationNumber ?? ''),
-          TextCellValue(_displayPatientStatus(patient)),
-          TextCellValue('${patient.age} Years'),
-          TextCellValue(patient.gender),
-          TextCellValue(_formatPatientDate(patient.dateOfBirth)),
-          TextCellValue(patient.contactNumber),
-          TextCellValue(patient.emergencyContactName),
-          TextCellValue(patient.emergencyContact),
-          TextCellValue(patient.medicalCondition),
-          TextCellValue(patient.roomNumber ?? ''),
-          TextCellValue(patient.floor?.toString() ?? ''),
-          TextCellValue(_formatAssignedBeds(patient)),
-          TextCellValue(_formatPatientDate(patient.admissionDate)),
-          TextCellValue(patient.aadhaarCardNumber ?? ''),
-          TextCellValue(patient.panCardNumber ?? ''),
-          TextCellValue(patient.notes ?? ''),
-          TextCellValue(currencyFmt.format(totalAmount)),
-          TextCellValue(currencyFmt.format(patient.totalPaidAmount ?? 0)),
-          TextCellValue(currencyFmt.format(patient.currentDueAmount ?? 0)),
-          TextCellValue(patient.paymentStatus ?? 'Pending'),
-          TextCellValue(
-            attendants.isEmpty
-                ? 'N/A'
-                : attendants.map((attendant) => attendant.name).join(', '),
-          ),
-        ]);
-      }
-
-      final attendantsSheet = excel['Attendants'];
-      attendantsSheet.appendRow([
-        TextCellValue('Patient Name'),
-        TextCellValue('Patient ID'),
-        TextCellValue('Sr No'),
-        TextCellValue('Name'),
-        TextCellValue('Age'),
-        TextCellValue('Relation'),
-        TextCellValue('Aadhaar Number'),
-      ]);
-
-      for (final patient in selectedPatients) {
-        final attendants = patient.attendants ?? [];
-        if (attendants.isEmpty) {
-          attendantsSheet.appendRow([
-            TextCellValue(patient.fullName),
-            TextCellValue(patient.id),
-            TextCellValue(''),
-            TextCellValue('N/A'),
-            TextCellValue(''),
-            TextCellValue(''),
-            TextCellValue(''),
-          ]);
-          continue;
-        }
-
-        for (int i = 0; i < attendants.length; i++) {
-          final attendant = attendants[i];
-          attendantsSheet.appendRow([
-            TextCellValue(patient.fullName),
-            TextCellValue(patient.id),
-            TextCellValue('${i + 1}'),
-            TextCellValue(attendant.name),
-            TextCellValue(
-              attendant.age != null && attendant.age!.trim().isNotEmpty
-                  ? attendant.age!
-                  : 'N/A',
-            ),
-            TextCellValue(
-              attendant.relation != null &&
-                      attendant.relation!.trim().isNotEmpty
-                  ? attendant.relation!
-                  : 'N/A',
-            ),
-            TextCellValue(attendant.aadhaarNumber ?? ''),
-          ]);
-        }
-      }
-
-      excel.setDefaultSheet('$statusLabel Patients');
-      final bytes = excel.save();
-
-      if (bytes == null) {
-        throw Exception('Could not create Excel file');
-      }
-
+      final bytes = range == null
+          ? await patientInfoWorkbook(selectedPatients, statusLabel)
+          : await attendanceWorkbook(
+              ServiceLocator().backendApiService,
+              selectedPatients,
+              range,
+            );
+      if (!mounted) return;
       final dateStamp = DateFormat('yyyy_MM_dd').format(DateTime.now());
       final savedLocation = await savePatientInfoWorkbook(
         bytes: bytes,
-        fileName: '${statusFilter}_patients_$dateStamp',
+        fileName: range == null
+            ? '${statusFilter}_patients_$dateStamp'
+            : 'attendance_${StayBilling.dateKey(range.start)}_to_${StayBilling.dateKey(range.end)}',
       );
-
+      if (!mounted) return;
       if (savedLocation == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('Download cancelled')));
-        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Download cancelled')),
+        );
         return;
       }
-
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('$statusLabel patient info downloaded successfully'),
-          backgroundColor: Color(0xFF3B6D11),
+          content: Text(
+            attendance
+                ? 'Attendance workbook downloaded successfully'
+                : '$statusLabel patient info downloaded successfully',
+          ),
+          backgroundColor: const Color(0xFF3B6D11),
         ),
       );
     } catch (e) {
@@ -1054,6 +987,8 @@ class _PatientsScreenState extends State<PatientsScreen> {
           backgroundColor: const Color(0xFFD32F2F),
         ),
       );
+    } finally {
+      if (mounted) setState(() => _downloading = false);
     }
   }
 
@@ -1418,6 +1353,10 @@ class _PatientsScreenState extends State<PatientsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final admittedOn = _admittedOn;
+    final admittedOnLabel = admittedOn == null
+        ? null
+        : DateFormat('d MMM yyyy').format(admittedOn);
     return Scaffold(
       backgroundColor: const Color(0xFFF0F7EA),
       body: Column(
@@ -1425,7 +1364,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
           // Header with stats
           StreamBuilder<List<PatientModel>>(
             // Share the broadcast stream with the list to avoid a second
-            // full patient download while filtering or searching.
+            // full patient download when the admission filter is clear.
             stream: _patientsStream,
             builder: (context, snapshot) {
               final allPatients = snapshot.data ?? [];
@@ -1512,6 +1451,7 @@ class _PatientsScreenState extends State<PatientsScreen> {
                               children: [
                                 PopupMenuButton<String>(
                                   tooltip: 'Download patient info',
+                                  enabled: !_downloading && snapshot.hasData,
                                   padding: EdgeInsets.zero,
                                   offset: const Offset(0, 8),
                                   color: Colors.white,
@@ -1549,6 +1489,14 @@ class _PatientsScreenState extends State<PatientsScreen> {
                                         label: 'Discharged Patients',
                                       ),
                                     ),
+                                    PopupMenuDivider(),
+                                    PopupMenuItem(
+                                      value: 'attendance',
+                                      child: _DownloadMenuItem(
+                                        icon: Icons.calendar_month_outlined,
+                                        label: 'Attendance Excel',
+                                      ),
+                                    ),
                                   ],
                                   child: Container(
                                     width: 154,
@@ -1563,30 +1511,41 @@ class _PatientsScreenState extends State<PatientsScreen> {
                                         color: const Color(0xFF3B6D11),
                                       ),
                                     ),
-                                    child: const Row(
+                                    child: Row(
                                       mainAxisAlignment:
                                           MainAxisAlignment.center,
-                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(
-                                          Icons.download_outlined,
-                                          size: 18,
-                                          color: Color(0xFF3B6D11),
-                                        ),
-                                        SizedBox(width: 8),
+                                        if (_downloading)
+                                          const SizedBox.square(
+                                            dimension: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        else
+                                          const Icon(
+                                            Icons.download_outlined,
+                                            size: 18,
+                                            color: Color(0xFF3B6D11),
+                                          ),
+                                        const SizedBox(width: 8),
                                         Text(
-                                          'Download',
-                                          style: TextStyle(
+                                          _downloading
+                                              ? 'Exporting…'
+                                              : 'Download',
+                                          style: const TextStyle(
                                             color: Color(0xFF3B6D11),
                                             fontWeight: FontWeight.w600,
                                           ),
                                         ),
-                                        SizedBox(width: 4),
-                                        Icon(
-                                          Icons.keyboard_arrow_down_rounded,
-                                          size: 18,
-                                          color: Color(0xFF3B6D11),
-                                        ),
+                                        if (!_downloading) ...const [
+                                          SizedBox(width: 4),
+                                          Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                            size: 18,
+                                            color: Color(0xFF3B6D11),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -1790,6 +1749,20 @@ class _PatientsScreenState extends State<PatientsScreen> {
                     ),
                   ],
                 ),
+                InputChip(
+                  avatar: const Icon(Icons.event_outlined, size: 18),
+                  label: Text(
+                    admittedOnLabel == null
+                        ? 'Admitted on: Any date'
+                        : 'Admitted: $admittedOnLabel',
+                  ),
+                  onPressed: _pickAdmissionDate,
+                  deleteIcon: const Icon(Icons.close),
+                  deleteButtonTooltipMessage: 'Clear admission date',
+                  onDeleted: admittedOn == null
+                      ? null
+                      : () => _setAdmissionDate(null),
+                ),
               ],
             ),
           ),
@@ -1797,7 +1770,8 @@ class _PatientsScreenState extends State<PatientsScreen> {
           // Patients List
           Expanded(
             child: StreamBuilder<List<PatientModel>>(
-              stream: _patientsStream,
+              key: ValueKey(admittedOn),
+              stream: _patientsListStream ?? _patientsStream,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(
@@ -1827,6 +1801,11 @@ class _PatientsScreenState extends State<PatientsScreen> {
                 final patients = _filterPatients(snapshot.data ?? []);
 
                 if (patients.isEmpty) {
+                  if (admittedOnLabel != null) {
+                    return Center(
+                      child: Text('No patients admitted on $admittedOnLabel'),
+                    );
+                  }
                   return Center(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,

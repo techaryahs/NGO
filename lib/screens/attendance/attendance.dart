@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../models/patient_model.dart';
 import '../../models/stay_model.dart';
+import '../../services/backend_api_service.dart';
 import '../../services/service_locator.dart';
 import 'attendance_service.dart';
 
@@ -23,10 +24,13 @@ class _AttendanceState extends State<Attendance>
   StreamSubscription<List<StayModel>>? _staysSub;
   final _search = TextEditingController();
   String? _room;
+  DateTime? _admittedOn;
+  AttendanceSort _sort = AttendanceSort.name;
   String? _error;
   bool _loading = true;
   bool _saving = false;
   int _loadVersion = 0;
+  final _failedSaves = <DateTime, String>{};
   final Set<String> _billingRetry = {};
   static const _cellWidth = 48.0;
   static const _rowHeight = 44.0;
@@ -78,22 +82,37 @@ class _AttendanceState extends State<Attendance>
 
   Future<void> _loadMonth() async {
     final version = ++_loadVersion;
+    final failure = _failedSaves[_month];
     setState(() {
       _loading = true;
-      _error = null;
+      _error = failure;
     });
     try {
-      final data = await AttendanceService().loadMonth(_month);
+      final data = await AttendanceService().loadMonth(
+        _month,
+        sort: _sort,
+        allowCacheFallback: failure == null,
+      );
       if (!mounted || version != _loadVersion) return;
       setState(() {
-        _editor = MonthlyAttendanceEditor(data);
+        final editor = MonthlyAttendanceEditor(data);
+        final previousEditor = _editor;
+        if (failure == null && previousEditor != null) {
+          editor.dirty.addAll(previousEditor.dirty);
+        }
+        _failedSaves.remove(_month);
+        _editor = editor;
         _buildRows();
         _loading = false;
       });
     } catch (e) {
       if (mounted && version == _loadVersion) {
         setState(() {
-          _error = 'Could not load attendance: $e';
+          _sort = _editor?.data.sort ?? _sort;
+          _error = [
+            if (failure != null) failure,
+            'Could not load attendance: $e',
+          ].join('\n');
           _loading = false;
         });
       }
@@ -132,14 +151,29 @@ class _AttendanceState extends State<Attendance>
     await _loadMonth();
   }
 
+  Future<void> _pickAdmissionDate() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _admittedOn ?? today,
+      firstDate: DateTime(1900),
+      lastDate: today,
+    );
+    if (picked != null && mounted) {
+      setState(() => _admittedOn = picked);
+    }
+  }
+
   Future<void> _save() async {
     if (_saving || _editor == null) return;
     setState(() {
       _saving = true;
       _error = null;
     });
+    var saved = false;
     try {
       _billingRetry.addAll(await _editor!.save());
+      saved = true;
       // The entire batch is saved; start its billing now instead of waiting
       // for the debounce used by background changes.
       final ids = _billingRetry.toList();
@@ -158,12 +192,22 @@ class _AttendanceState extends State<Attendance>
         );
       }
     } catch (e) {
-      if (mounted) {
-        setState(
-          () => _error = _billingRetry.isNotEmpty
-              ? 'Attendance saved; billing refresh failed. Use Retry billing. $e'
-              : 'Save failed. Your changes are still unsaved. $e',
-        );
+      if (!mounted) return;
+      if (saved) {
+        setState(() {
+          _error =
+              'Attendance saved. Billing refresh failed. Use Retry billing. $e';
+        });
+      } else {
+        final message = e is BackendApiException
+            ? e.serverMessage ?? 'HTTP ${e.statusCode}'
+            : e.toString();
+        // A different day in the same save may already have committed.
+        // Drop the whole buffer and keep Retry server-only until it succeeds.
+        _failedSaves[_month] = 'Save failed. $message';
+        _editor = null;
+        _rows = [];
+        await _loadMonth();
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -194,13 +238,7 @@ class _AttendanceState extends State<Attendance>
         child: InkWell(
           onTap: !enabled || _saving
               ? null
-              : () => setState(() {
-                  editor.edit(row, date, switch (status) {
-                    'Present' => 'Absent',
-                    'Absent' => 'Unmarked',
-                    _ => 'Present',
-                  });
-                }),
+              : () => setState(() => editor.cycle(row, date)),
           child: Container(
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -239,10 +277,24 @@ class _AttendanceState extends State<Attendance>
   Widget build(BuildContext context) {
     super.build(context);
     final query = _search.text.toLowerCase().trim();
+    final admittedOn = _admittedOn;
+    final admissionDateFormat = DateFormat('d MMM yyyy');
+    final theme = Theme.of(context);
+    final admissionDateStyle = theme.textTheme.labelSmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final admittedOnLabel = admittedOn == null
+        ? null
+        : admissionDateFormat.format(admittedOn);
     final matchingPatients = _rows
         .where(
           (row) =>
               (_room == null || row.room == _room) &&
+              (admittedOn == null ||
+                  DateUtils.isSameDay(
+                    row.admissionDate.toLocal(),
+                    admittedOn,
+                  )) &&
               (query.isEmpty ||
                   row.patientName.toLowerCase().contains(query) ||
                   row.displayName.toLowerCase().contains(query) ||
@@ -331,10 +383,45 @@ class _AttendanceState extends State<Attendance>
                 ],
                 onChanged: (value) => setState(() => _room = value),
               ),
+              InputChip(
+                avatar: const Icon(Icons.event_outlined, size: 18),
+                label: Text(
+                  admittedOnLabel == null
+                      ? 'Admitted on: Any date'
+                      : 'Admitted: $admittedOnLabel',
+                ),
+                onPressed: _pickAdmissionDate,
+                deleteIcon: const Icon(Icons.close),
+                deleteButtonTooltipMessage: 'Clear admission date',
+                onDeleted: admittedOn == null
+                    ? null
+                    : () => setState(() => _admittedOn = null),
+              ),
+              DropdownButton<AttendanceSort>(
+                value: _sort,
+                items: const [
+                  DropdownMenuItem(
+                    value: AttendanceSort.name,
+                    child: Text('Sort: Name'),
+                  ),
+                  DropdownMenuItem(
+                    value: AttendanceSort.newestFirst,
+                    child: Text('Sort: Newest first'),
+                  ),
+                ],
+                onChanged: _saving || _loading
+                    ? null
+                    : (sort) async {
+                        if (sort == null || sort == _sort) return;
+                        setState(() => _sort = sort);
+                        await _loadMonth();
+                      },
+              ),
               FilledButton.icon(
                 onPressed:
                     _saving ||
                         _loading ||
+                        _editor == null ||
                         ((_editor?.dirty.isEmpty ?? true) &&
                             _billingRetry.isEmpty)
                     ? null
@@ -376,8 +463,10 @@ class _AttendanceState extends State<Attendance>
                 : _editor == null
                 ? const SizedBox.shrink()
                 : rows.isEmpty
-                ? const Center(
-                    child: Text('No patients with stays in this month.'),
+                ? Center(
+                    child: admittedOnLabel == null
+                        ? const Text('No patients with stays in this month.')
+                        : Text('No patients admitted on $admittedOnLabel'),
                   )
                 : StickyAttendanceTable(
                     data: {
@@ -390,6 +479,16 @@ class _AttendanceState extends State<Attendance>
                         DateFormat('EEE').format(DateTime(_month.year, month)),
                     nameBuilder: (key) {
                       final row = rowByKey[key]!;
+                      final name = Text(
+                        '${row.isAttendant ? '↳ ' : ''}${row.displayName}',
+                        maxLines: row.isAttendant ? null : 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: row.isAttendant
+                              ? FontWeight.normal
+                              : FontWeight.bold,
+                        ),
+                      );
                       return Container(
                         alignment: Alignment.centerLeft,
                         padding: EdgeInsets.only(
@@ -401,15 +500,23 @@ class _AttendanceState extends State<Attendance>
                             : const Color(0xFFF1F8E9),
                         child: Tooltip(
                           message: '${row.displayName} • ${row.room}',
-                          child: Text(
-                            '${row.isAttendant ? '↳ ' : ''}${row.displayName}',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: row.isAttendant
-                                  ? FontWeight.normal
-                                  : FontWeight.bold,
-                            ),
-                          ),
+                          child: row.isAttendant
+                              ? name
+                              : Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Flexible(child: name),
+                                    Flexible(
+                                      child: Text(
+                                        'Admitted ${admissionDateFormat.format(row.admissionDate.toLocal())}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: admissionDateStyle,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                         ),
                       );
                     },

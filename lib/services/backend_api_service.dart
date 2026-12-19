@@ -527,7 +527,11 @@ class BackendApiService {
       }
       if (mutationGeneration != _mutationGeneration) {
         final scope = _recordScope(path);
+        final filteredPatients =
+            scope == 'patients' &&
+            uri.queryParameters.containsKey('admissionFrom');
         if (persistentCache != null &&
+            !filteredPatients &&
             _acknowledgedRevisions.entries.any(
               (entry) =>
                   entry.value > mutationGeneration &&
@@ -1139,7 +1143,11 @@ class BackendApiService {
       );
       return map;
     } else {
-      throw BackendApiException(response.statusCode, 'postAttendance');
+      throw BackendApiException(
+        response.statusCode,
+        'postAttendance',
+        serverMessage: BackendApiException.extractMessage(response.body),
+      );
     }
   }
 
@@ -1186,7 +1194,11 @@ class BackendApiService {
         }
       }
     } else {
-      throw BackendApiException(response.statusCode, 'postAttendanceBulk');
+      throw BackendApiException(
+        response.statusCode,
+        'postAttendanceBulk',
+        serverMessage: BackendApiException.extractMessage(response.body),
+      );
     }
   }
 
@@ -1247,7 +1259,13 @@ class BackendApiService {
       }
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = json.decode(response.body);
+        // Whole-register ranges can be several MB even for one month.
+        final decoded = response.bodyBytes.length > 256 * 1024
+            ? await compute(jsonDecode, response.body)
+            : jsonDecode(response.body);
+        if (!_currentAccount(accountGeneration)) {
+          throw StateError('Account changed during request');
+        }
         if (decoded is Map) {
           if (!_readCurrent(uri, sequence) ||
               mutationGeneration != _mutationGeneration) {
@@ -2035,6 +2053,17 @@ class BackendApiService {
     };
 
     return _streamView(resource);
+  }
+
+  /// Refetch one active stream while preserving its subscribers.
+  void refreshStream(String path) {
+    final resource = _streams[path];
+    if (resource == null) return;
+    if (resource.polling) {
+      resource.refreshAfterPoll = true;
+    } else {
+      unawaited(resource.poll());
+    }
   }
 
   /// Refreshes all active streams immediately.

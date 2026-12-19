@@ -34,6 +34,77 @@ describe.skipIf(!enabled)('real PostgreSQL API workflows', () => {
     await query("INSERT INTO users(id,email,name,role) VALUES('test-uid-admin','admin@ngo.test','Synthetic Admin','admin')");
   });
   afterAll(async () => { await app.close(); await pool.end(); });
+  describe('patient admission date filter', () => {
+    const from = Date.parse('2026-11-29T00:00:00+05:30');
+    const to = Date.parse('2026-11-30T00:00:00+05:30');
+    const range = `admissionFrom=${from}&admissionTo=${to}`;
+
+    beforeEach(async () => {
+      const cases = [
+        ['before', 'Robin Before', from - 1, 'active'],
+        ['at-start', 'Robin Start', from, 'active'],
+        ['z-in-window', 'Jamie Inside', to - 1, 'active'],
+        ['a-in-window', 'Robin Discharged', to - 1, 'discharged'],
+        ['at-end', 'Robin End', to, 'active'],
+      ] as const;
+      for (const [id, name, date, status] of cases) {
+        await query(
+          `INSERT INTO patients(id, full_name, date_of_birth, gender, contact_number, emergency_contact,
+            emergency_contact_name, medical_condition, admission_date, status, created_by)
+           VALUES ($1, $2, '1990-01-01', 'Other', '000', '000', 'Synthetic', 'Synthetic', $3, $4, 'test-uid-admin')`,
+          [id, name, new Date(date), status],
+        );
+      }
+    });
+
+    it('B1 includes the start, excludes the end, and follows cursor pages', async () => {
+      const url = `/patients?${range}&limit=1`;
+      let cursor: string | undefined;
+      for (const [id, admissionDate] of [
+        ['z-in-window', to - 1],
+        ['a-in-window', to - 1],
+        ['at-start', from],
+      ]) {
+        const response = await send('GET', cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject([{ id, admissionDate }]);
+        const next = response.headers['x-next-cursor'];
+        if (id === 'at-start') expect(next).toBeUndefined();
+        else expect(next).toEqual(expect.any(String));
+        cursor = next as string | undefined;
+      }
+    });
+
+    it('B2 intersects the admission window with search and status', async () => {
+      const response = await send('GET', `/patients?${range}&search=robin&status=active`);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().map((row: { id: string }) => row.id)).toEqual(['at-start']);
+    });
+
+    it('B3 rejects missing, non-integer, duplicate and unordered bounds', async () => {
+      for (const query of [
+        `admissionFrom=${from}`,
+        `admissionTo=${to}`,
+        `admissionFrom=invalid&admissionTo=${to}`,
+        `admissionFrom=${from}.5&admissionTo=${to}`,
+        `admissionFrom=${from}&${range}`,
+        `admissionFrom=${from}&admissionTo=${from}`,
+        `admissionFrom=${to}&admissionTo=${from}`,
+      ]) {
+        const response = await send('GET', `/patients?${query}`);
+        expect(response.statusCode, response.body).toBe(400);
+      }
+    });
+
+    it('B4 keeps the original unfiltered result and order', async () => {
+      const response = await send('GET', '/patients');
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().map((row: { id: string }) => row.id)).toEqual([
+        'at-end', 'z-in-window', 'a-in-window', 'at-start', 'before',
+      ]);
+    });
+  });
+
   it('registers the repair job on actual server startup', async () => {
     const probe = createServer();
     await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));

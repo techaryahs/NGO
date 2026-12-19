@@ -5,6 +5,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:intl/intl.dart';
 import 'package:ngo/models/patient_model.dart';
 import 'package:ngo/models/stay_model.dart';
 import 'package:ngo/screens/attendance/attendance.dart';
@@ -51,9 +52,10 @@ void main() {
       final now = DateTime.now();
       final start = DateTime(now.year, now.month, 1);
       final end = DateTime(now.year, now.month + 1, 0);
+      final admission = DateTime(now.year, now.month, 0, 14);
       final patient = PatientModel.fromMap('patient', {
         'fullName': 'Patient',
-        'admissionDate': start.millisecondsSinceEpoch,
+        'admissionDate': admission.millisecondsSinceEpoch,
         'registrationDate': start.millisecondsSinceEpoch,
         'exitDate': end.millisecondsSinceEpoch,
         'status': 'active',
@@ -127,6 +129,8 @@ void main() {
         const MaterialApp(home: Scaffold(body: Attendance())),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Sort: Name'), findsOneWidget);
+      expect(find.text('Admitted on: Any date'), findsOneWidget);
       expect(find.text('↳ Family helper'), findsNothing);
       final updated = patient.copyWith(
         attendants: [AttendantModel(id: 'helper', name: 'Family helper')],
@@ -166,6 +170,12 @@ void main() {
         find.descendant(of: cell, matching: find.byType(InkWell)),
       );
       await tester.pump();
+      await tester.tap(find.text('Sort: Name'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sort: Newest first').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Sort: Newest first'), findsOneWidget);
+      expect(find.text('Save Changes (1)'), findsOneWidget);
       await tester.tap(find.text('Save Changes (1)'));
       await tester.pumpAndSettle();
       expect(writes, hasLength(1));
@@ -191,6 +201,45 @@ void main() {
         findsOneWidget,
       );
       expect(writes, hasLength(1));
+
+      Future<void> pickAdmissionDate(String label, DateTime date) async {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        final picker = find.byType(DatePickerDialog);
+        final localizations = MaterialLocalizations.of(tester.element(picker));
+        await tester.tap(
+          find.byTooltip(localizations.inputDateModeButtonLabel),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(of: picker, matching: find.byType(TextField)),
+          localizations.formatCompactDate(date),
+        );
+        await tester.tap(find.text(localizations.okButtonLabel));
+        await tester.pumpAndSettle();
+      }
+
+      final format = DateFormat('d MMM yyyy');
+      final dateLabel = format.format(admission);
+      await pickAdmissionDate('Admitted on: Any date', admission);
+      expect(find.text('Admitted: $dateLabel'), findsOneWidget);
+      expect(find.text('Admitted $dateLabel'), findsOneWidget);
+      expect(find.text('↳ Family helper'), findsOneWidget);
+      expect(find.text(DateFormat('MMMM yyyy').format(start)), findsOneWidget);
+
+      final otherDate = admission.subtract(const Duration(days: 1));
+      final otherDateLabel = format.format(otherDate);
+      await pickAdmissionDate('Admitted: $dateLabel', otherDate);
+      expect(find.text('Admitted: $otherDateLabel'), findsOneWidget);
+      expect(
+        find.text('No patients admitted on $otherDateLabel'),
+        findsOneWidget,
+      );
+      expect(find.byType(StickyAttendanceTable), findsNothing);
+      await tester.tap(find.byTooltip('Clear admission date'));
+      await tester.pumpAndSettle();
+      expect(find.text('Admitted on: Any date'), findsOneWidget);
+      expect(find.text('↳ Family helper'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },

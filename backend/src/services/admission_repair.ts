@@ -62,6 +62,7 @@ export async function convergeAdmissionCycle(
   for (const stay of cycleStays) {
     const snapshot = await prepareStaySnapshot(client, { ...stay.patient_snapshot, admissionDate: newAdmission }, {
       patientId, admission: newAdmission, previousAdmission: oldAdmission, previous: stay.patient_snapshot?.attendants,
+      registrationEdit: priorCycle === fromCycle,
     });
     if (snapshot.billingSummary) snapshot.billingSummary = { ...snapshot.billingSummary, admissionId: toCycle,
       ...(Object.hasOwn(snapshot.billingSummary, 'cycleId') ? { cycleId: toCycle } : {}) };

@@ -1,0 +1,279 @@
+Attendance verification, 19 December 2026
+Selected console output, with local paths shortened and unrelated lines omitted.
+The failure lists retain suite and case names. The two matrix summaries combine Vitest output by suite.
+
+Unchanged Git revision 5a94275ab079a5d13aab14ada079256f1b08ef6c
+node node_modules/vitest/vitest.mjs run tests/client_billing_rules.test.ts --reporter=verbose -t "post-admission attendee charges|later transfer snapshot cannot"
+FAIL  tests/client_billing_rules.test.ts > approved client billing rules > post-admission attendee charges and Pending requirements start at association, including imported early marks
+AssertionError: expected 4000 to be 3000 // Object.is equality
+ ❯ tests/client_billing_rules.test.ts:115:41
+ FAIL  tests/client_billing_rules.test.ts > approved client billing rules > a later transfer snapshot cannot make an imported early attendant mark billable in the old room
+AssertionError: expected 4000 to be 3000 // Object.is equality
+ ❯ tests/client_billing_rules.test.ts:129:101
+      Tests  2 failed | 54 skipped (56)
+
+Writer probe on unchanged Git revision
+Writer only, synthetic 2026-12-15, carried end: [{"id":"demo","name":"Example","startDate":"2026-11-23","endDate":"2026-11-23"}]
+Omitted historical entry: {"id":"gone","name":"Historical","startDate":"2026-11-23","endDate":"2026-12-15"}
+Writer probe after
+Writer only, synthetic 2026-12-15, carried end: [{"id":"demo","name":"Example","startDate":"2026-11-23","endDate":"2026-11-23"}]
+Omitted historical entry: {"id":"gone","name":"Historical","startDate":"2026-11-23"}
+
+Status replay
+00:00 +0: V2 replay canonical clear, stale name and a fresh click
+HEAD after two taps from Present: HTTP 200, sent=Unmarked, display=Present, next tap follows
+HEAD click from canonical Unmarked: sent=Absent
+Fixed after two taps from Present: HTTP 200, sent=Unmarked, display=Unmarked
+Fixed click from canonical Unmarked: sent=Present
+00:00 +1: All tests passed!
+
+Before follow-up fixes, new synthetic fixtures
+ FAIL  tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 patient PUT respects snapshot ownership on a legacy active stay without cycle_id
+Expected: "{"attendants": [{"id": "stamp-helper", "name": "Synthetic Helper", "endDate": "2026-07-25", "startDate": "2026-07-22"}], "admissionDate": 1784700000000}"
+Received: "{"attendants": [{"id": "stamp-helper", "name": "Synthetic Helper", "endDate": "2026-12-21", "startDate": "2026-07-22"}], "admissionDate": 1784700000000}"
+ FAIL  tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 stay PUT with a foreign episode snapshot preserves the target window and saves local edits
+Expected: "{"attendants": [{"id": "stamp-helper", "name": "Synthetic Helper", "endDate": "2026-07-25", "startDate": "2026-07-22"}], "admissionDate": 1784700000000}"
+Received: "{"attendants": [{"id": "stamp-helper", "name": "Synthetic Helper", "endDate": "2026-12-21", "startDate": "2026-07-22"}], "admissionDate": 1784700000000}"
+ FAIL  tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 registration backdate moves an entry-day default with its own anchor
+Expected: "2026-07-22"
+Received: "2026-12-19"
+ FAIL  tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V5 a carried end matching the new admission must not close its open window
+Expected: "{"attendants": [{"id": "stamp-helper", "name": "Synthetic Helper", "relation": null, "startDate": "2026-11-23"}], "admissionDate": 1795413660000}"
+Received: "{"attendants": [{"id": "stamp-helper", "name": "Synthetic Helper", "endDate": "2026-11-23", "relation": null, "startDate": "2026-11-23"}], "admissionDate": 1795413660000}"
+V2
+  Expected: 'Unmarked'
+    Actual: 'Present'
+  Expected: 'Unmarked'
+    Actual: <null>
+V6
+     Which: at location [5] is 'P' instead of <null>
+
+Final PostgreSQL verification cases
+ ✓ tests/refund_fix.test.ts > Refund Bug Fix and Financial Validation Tests > Payment and Refund Route Logic > successfully routes GET, PUT, and DELETE for stay IDs containing slashes (e.g. bed 1/2)
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > S1 choke point preserves stored startDate and honors a deliberate endDate 314ms
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T1 re-anchors an entirely hidden attendant and logs the original and corrected days
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T2 preserves a late joiner marked on 2026-11-20 by ID or alias ({"stamp-helper":"Absent"})
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T2 preserves a late joiner marked on 2026-11-20 by ID or alias ({"stamp-helper":{"status":"Present"}})
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T2 preserves a late joiner marked on 2026-11-22 by ID or alias ({"legacy-helper":{"status":"Present"}})
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T2 preserves a late joiner marked on 2026-11-21 by ID or alias ({"attendantId":"legacy-helper","status":"Present"})
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T3 earlier Present evidence still wins even with later marks
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T2 a pre-existing roster row alone cannot override a marked late arrival
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T4 excludes a denylisted patient with no marks
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T5 a second sweep repairs nothing
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T6 patient PUT cannot inherit a completed same-day window from another cycle
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 rejoin, December stay PUT and patient PUT leave the July snapshot byte-identical
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 patient PUT respects snapshot ownership on a legacy active stay without cycle_id
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 stay PUT with a foreign episode snapshot preserves the target window and saves local edits
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 registration backdate moves an entry-day default with its own anchor (roster submitted true)
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 registration backdate moves an entry-day default with its own anchor (roster submitted false)
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V1 a registration correction preserves a separately chosen arrival and end
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V3 deleting the last historical stay leaves an unreceipted invoice indistinguishable from import
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V5 a carried end matching the new admission must not close its open window
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > V5 later profile edit keeps November snapshot-only history and a live roster window open
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T7 preserves explicit same-episode arrival and end days through a name edit
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T8 rejoin and an ordinary edit keep the new window open and the old window closed
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > T9 removing a live roster member closes only their window on the day of removal
+ ✓ tests/attendant_stamp.integration.test.ts > attendant stamp and stay deletion on disposable PostgreSQL > S5 sweep uses early roster evidence, preserves finalized billing, and excludes the denylisted patient
+ ✓ tests/importer.integration.test.ts > Firebase importer with disposable PostgreSQL 16 > V3 preserves a legacy imported invoice with a missing segment and no receipts on its cycle
+
+Final Flutter verification cases
+00:00 +0: loading test/attendance_save_recovery_test.dart
+00:00 +0: test/attendance_save_recovery_test.dart: V6 roster-only and snapshot-only rows coexist with dashed disabled cells
+00:02 +1: test/attendance_save_recovery_test.dart: V2 canonical Unmarked beats stale Present aliases across September, save and reload
+00:02 +2: test/attendance_save_recovery_test.dart: V2 clearing an alias-only mark must send canonical Unmarked
+00:02 +3: test/attendance_save_recovery_test.dart: T13 bulk 400 displays the server message
+00:03 +4: test/attendance_save_recovery_test.dart: T14 reloads both ranges before allowing edits and shows server state
+00:04 +5: test/attendance_save_recovery_test.dart: a failed reload keeps the grid unavailable until Retry succeeds
+00:04 +6: test/attendance_save_recovery_test.dart: single save extracts a server message and falls back to the HTTP status
+00:04 +7: loading test/attendance_windows_test.dart
+00:05 +7: test/attendance_windows_test.dart: T10 a later arrival keeps a disabled row for the full month
+00:05 +8: test/attendance_windows_test.dart: T11 an earlier departure keeps a disabled row for the full month
+00:05 +9: test/attendance_windows_test.dart: T12 both window endpoints still accept marks
+00:05 +10: test/attendance_windows_test.dart: a transfer retains one row from the same cycle only
+00:05 +11: loading test/attendance_workbook_test.dart
+00:11 +11: test/attendance_workbook_test.dart: T15 one month includes both info sheets and P, A and blank cells
+00:11 +12: test/attendance_workbook_test.dart: T16 custom bounds are inclusive and exclude other returned days
+00:11 +13: test/attendance_workbook_test.dart: T17 no records yields attendance headers only even with a live roster
+00:11 +14: test/attendance_workbook_test.dart: a full year includes the last column and requests contiguous windows
+00:12 +15: test/attendance_workbook_test.dart: status-only downloads retain their existing two sheets
+00:12 +16: test/attendance_workbook_test.dart: Download shows all four ranges and progress until the fetch finishes
+00:14 +17: All tests passed!
+00:00 +0: loading test/attendance_payment_implementation_test.dart
+00:00 +0: Monthly attendance buffer legacy snapshots and the current roster share canonical grid rows
+00:00 +1: Monthly attendance buffer alias marks share a row and a distinct Aadhaar keeps its own row
+00:00 +2: Monthly attendance buffer ambiguous legacy rows remain visible and pending
+00:00 +3: All tests passed!
+
+Final focused Dart analysis
+Analyzing attendance.dart, attendance_service.dart, patients_screen.dart, backend_api_service.dart, patient_workbook.dart, attendance_save_recovery_test.dart, attendance_windows_test.dart, attendance_workbook_test.dart...
+No issues found!
+
+Full Dart analysis
+Analyzing NGO...
+No issues found!
+
+node_modules/.bin/tsc.cmd --noEmit (working directory backend)
+Exit 0, no diagnostics
+
+Flutter before
+04:57 +550 -43: Some tests failed.
+Flutter final
+01:41 +553 -43: Some tests failed.
+
+Backend before
+unit                        Tests  2 failed | 273 passed (275)
+attendant_admission         Tests  18 passed (18)
+admission_repair            Tests  55 passed (55)
+placement_edit              Tests  12 passed (12)
+patient_financial_strip     Tests  7 passed (7)
+stay_editor_photos          Tests  12 passed (12)
+attendant_stamp             Tests  30 passed (30)
+private_room_capacity       Tests  8 passed (8)
+workflows                   Tests  8 failed | 80 passed (88)
+modules                     Tests  41 passed (41)
+importer                    Tests  28 passed (28)
+payment_financial           Tests  3 failed | 43 passed (46)
+scalability                 Tests  4 passed (4)
+settlement                  Tests  47 failed | 34 passed (81)
+auth_database               Tests  3 passed (3)
+migrations                  Tests  1 failed (1)
+persistence                 Tests  1 failed (1)
+
+Backend final
+unit                        Tests  2 failed | 273 passed (275)
+attendant_admission         Tests  18 passed (18)
+admission_repair            Tests  55 passed (55)
+placement_edit              Tests  12 passed (12)
+patient_financial_strip     Tests  7 passed (7)
+stay_editor_photos          Tests  12 passed (12)
+attendant_stamp             Tests  41 passed (41)
+private_room_capacity       Tests  8 passed (8)
+workflows                   Tests  8 failed | 80 passed (88)
+modules                     Tests  41 passed (41)
+importer                    Tests  29 passed (29)
+payment_financial           Tests  3 failed | 43 passed (46)
+scalability                 Tests  4 passed (4)
+settlement                  Tests  47 failed | 34 passed (81)
+auth_database               Tests  3 passed (3)
+migrations                  Tests  1 failed (1)
+persistence                 Tests  1 passed (1)
+
+Backend failures that first appeared in the final run (0)
+(none)
+
+Backend failures only in the baseline run (1)
+tests/persistence.integration.test.ts > disposable PostgreSQL outage, recovery and persistence > returns safe503 during outage, recovers with the same pool and retains committed records after restart
+
+Backend failures in both runs (61)
+tests/client_billing_rules.test.ts > approved client billing rules > post-admission attendee charges and Pending requirements start at association, including imported early marks
+tests/client_billing_rules.test.ts > approved client billing rules > a later transfer snapshot cannot make an imported early attendant mark billable in the old room
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > rejects rejoin before discharge and rolls back a registration update
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > post-admission attendee joining on offset 0 persists attendance, charges and two-step collection
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > post-admission attendee joining on offset 5 persists attendance, charges and two-step collection
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > attendance invalidates a billing snapshot so old totals cannot overwrite a newer mark
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > stay changes invalidate financial snapshots and failed updates roll back the version
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > atomic billing rejects another patient stay and rolls back the entire calculation
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > quotes and stores only the projected attendance-based extension charge, with protected reads
+tests/workflows.integration.test.ts > real PostgreSQL API workflows > stale full patient snapshots cannot overwrite a newer payment balance
+tests/payment_financial.integration.test.ts > isolated PostgreSQL payment financial accuracy > recording the remaining payment does not clear provisional attendance status
+tests/payment_financial.integration.test.ts > isolated PostgreSQL payment financial accuracy > PATCH amount changes patient totals and invalidates old snapshots
+tests/payment_financial.integration.test.ts > isolated PostgreSQL payment financial accuracy > DELETE reverses a receipt and invalidates old snapshots
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > admin restores a correction, retains audit history and can correct the same date again
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > a correction to a paid admission records a refund due without creating a refund
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > admin corrects dates once without changing payments or attendance; staff and discharged patients are rejected
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient updates cannot inject derived financial balances even with a current version
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalPaidAmount'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalPaidAmount'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'currentDueAmount'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'currentDueAmount'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'refundDueAmount'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'refundDueAmount'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalRefundDueAmount'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalRefundDueAmount'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalRefundedAmount'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalRefundedAmount'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'admissionBalances'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'admissionBalances'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'stayBillingUpdates'={} without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'advanceBilledAmount'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'advanceBilledAmount'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'attendanceCharges'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'attendanceCharges'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'billingAmountOverride'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'billingAmountOverride'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalPresentDays'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalPresentDays'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalAbsentDays'=null without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > generic patient PUT rejects derived 'totalAbsentDays'=99999 without changing profile or ledger
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > refund validation uses the persisted ledger instead of an inflated cached refundable balance
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > checkout pricing is identical before and after discharge and refunds are counted once
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > multi-bed admission is atomic, retries preserve both placements and attendance is never generated
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > discharge rechecks attendance and the ledger after waiting on a conflicting patient write
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > checkout at 2026-10-31T02:30:00Z respects the cutoff without fabricating presence
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > checkout at 2026-10-31T03:30:00Z respects the cutoff without fabricating presence
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > checkout at 2026-10-31T06:30:00Z respects the cutoff without fabricating presence
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > an undecided exit starts with seven days, includes elapsed days and never creates attendance
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > General day 7 checkout 3:29 UTC has total ₹1200 and adjustment ₹0 exactly once
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > General day 7 checkout 3:30 UTC has total ₹1200 and adjustment ₹0 exactly once
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > General day 61 checkout 3:29 UTC has total ₹12000 and adjustment ₹0 exactly once
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > General day 61 checkout 3:30 UTC has total ₹12000 and adjustment ₹0 exactly once
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > pending patient or attendant attendance blocks finalization and preserves placement
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > General multiple allocated beds charge one patient and keep occupancy separate
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > General-to-Private transfer owns its date once, retains threshold and persists totals atomically
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > legacy last-stay completion cannot bypass pending attendance or unsettled balances
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > early general checkout preview authorizes the exact refund and survives its ledger write
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > early private checkout preview authorizes the exact refund and survives its ledger write
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > collects the overdue checkout projection once and retains an unrelated identity warning
+tests/settlement.integration.test.ts > isolated registration and settlement regressions > October preview/cancel is read-only; stale active checkout cannot truncate booking or authorize an excess collection
+tests/migrations.integration.test.ts > disposable PostgreSQL migration upgrade/rollback > reports pending, applies existing SQL format, upgrades initialized data, verifies constraints and guarded rollback
+
+Flutter failures that first appeared in the final run (0)
+(none)
+
+Flutter failures only in the baseline run (0)
+(none)
+
+Flutter failures in both runs (43)
+attendance_payment_implementation_test.dart: Attendance billing 9 AM checkout preserved; one minute later adds a day [E]
+attendance_payment_implementation_test.dart: Attendance billing recorded attendance extends ongoing window beyond expected date [E]
+attendance_payment_implementation_test.dart: Attendance billing unmarked attendants are not billed as actual attendance [E]
+calendar_billing_alignment_test.dart: actual checkout retains 9 AM threshold without an attendance exception [E]
+calendar_billing_alignment_test.dart: admission leaves patient and attendant unmarked; estimate is separate [E]
+calendar_billing_alignment_test.dart: planned estimate remains separate from eight Present and five Absent dates [E]
+calendar_day_settlement_test.dart: PostgreSQL attendance bill and provisional checkout boundary at 0:00 [E]
+calendar_day_settlement_test.dart: PostgreSQL attendance bill and provisional checkout boundary at 12:00 [E]
+calendar_day_settlement_test.dart: PostgreSQL attendance bill and provisional checkout boundary at 23:00 [E]
+calendar_day_settlement_test.dart: PostgreSQL attendance bill and provisional checkout boundary at 8:00 [E]
+calendar_day_settlement_test.dart: PostgreSQL attendance bill and provisional checkout boundary at 9:00 [E]
+calendar_day_settlement_test.dart: open calendar admission retains a seven-day advance without creating presence [E]
+global_billing_restatement_test.dart: historical long-stay rate overrides survive restatement [E]
+global_billing_restatement_test.dart: multiple historical and active cycles retain independent segment charges [E]
+global_billing_restatement_test.dart: open active stays are restated beyond the old seven-day cap [E]
+post_admission_attendance_test.dart: arrival eligibility gates charges and Pending requirements in shared Flutter billing [E]
+postgres_cutover_regression_test.dart: 5. Attendance Sync, Payment, and Discharge Lifecycle in PostgreSQL Mode Payment recording, billing recalculation, discharge readiness, and discharge route cleanly via PostgreSQL API [E]
+postgres_real_workflows_e2e_test.dart: Combined End-to-End Lifecycle 1 (Full Patient Journey & Bed Reuse) and Lifecycle 2 (Multi-Bed Room Concurrency) [E]
+postgres_real_workflows_e2e_test.dart: Environment & Safety Verification: PostgreSQL 16 schema and default feature flag [E]
+postgres_real_workflows_e2e_test.dart: Flutter general estimate, stored costs and final invoice agree at day 61 with 1 beds and late=true [E]
+postgres_real_workflows_e2e_test.dart: Flutter general estimate, stored costs and final invoice agree at day 70 with 2 beds and late=false [E]
+postgres_real_workflows_e2e_test.dart: Flutter private estimate, stored costs and final invoice agree at day 70 with 1 beds and late=false [E]
+postgres_real_workflows_e2e_test.dart: Flutter quote, stored extension and final invoice agree on billable days [E]
+postgres_real_workflows_e2e_test.dart: Receipt reconciliation reads the current server ledger and acknowledged receipt survives refresh outage [E]
+postgres_real_workflows_e2e_test.dart: Receipt retry, refund, edit and delete keep authoritative balances exact [E]
+postgres_real_workflows_e2e_test.dart: Regression & Failure Testing: Auth 401/403, DB Outage 503 & Recovery, Stale Cache Refresh, Failed Write Cache Integrity [E]
+postgres_real_workflows_e2e_test.dart: Workflow C: Admission & Bed Allocation (Single Bed, Second Patient, Conflict 409, Concurrent Race, Atomic Multi-Bed Batch) [E]
+postgres_real_workflows_e2e_test.dart: Workflow D: Attendance (Mark Present/Absent, Upsert, Range Query, Attendant JSONB Merge, Calendar Date Preservation, Invalid Rejection) [E]
+postgres_real_workflows_e2e_test.dart: Workflow E & F: Track Patient/Stay, Extend Stay, and Discharge Patient (Partial Room Occupancy, Full Discharge, Repeat Safety, Mid-Discharge Rollback) [E]
+postgres_real_workflows_e2e_test.dart: Workflow G: Cash & UPI QR Payments (Balances, Idempotency, Exact Decimal Arithmetic, Concurrency, Rollback on Failure) [E]
+postgres_real_workflows_e2e_test.dart: billing failure rolls back patient and stay totals together [E]
+postgres_real_workflows_e2e_test.dart: concurrent stay extensions retain both increments and never initialize attendance [E]
+postgres_real_workflows_e2e_test.dart: room transfer preserves original placement if the selected destination is taken [E]
+refund_workflow_test.dart: discharge early refund: cancel [E]
+refund_workflow_test.dart: discharge early refund: failure [E]
+refund_workflow_test.dart: discharge early refund: refresh_failure [E]
+refund_workflow_test.dart: discharge early refund: success [E]
+room_2a_availability_and_floor_naming_test.dart: Room 2A Private Room Single-Occupancy Availability Tests Existing patient editing stay in room 2A can retain their bed selection [E]
+room_2a_availability_and_floor_naming_test.dart: Room 2A Private Room Single-Occupancy Availability Tests General ward allows independent bed booking across distinct bed groups [E]
+room_2a_availability_and_floor_naming_test.dart: Room 2A Private Room Single-Occupancy Availability Tests Partially occupied room 2A (bed 1 occupied by patient) returns 0 selectable beds for new admission [E]
+room_2a_availability_and_floor_naming_test.dart: Room 2A Private Room Single-Occupancy Availability Tests Partially occupied room 2A (bed 2 occupied by patient) returns 0 selectable beds for new admission [E]
+room_2a_availability_and_floor_naming_test.dart: Room 2A Private Room Single-Occupancy Availability Tests Vacant private room 2A returns exactly 1 selectable bed unit ("Bed 1/2") [E]
+room_occupancy_reconciliation_regression_test.dart: Room Occupancy Reconciliation Regression Tests Room 2A with stale occupied bed and completed stays resolves to available and 0 occupied beds [E]

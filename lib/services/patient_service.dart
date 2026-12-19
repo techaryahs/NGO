@@ -127,8 +127,41 @@ class PatientService {
     final sourceStream = isPostgres
         ? _backendApi!.stream(_patientsPath)
         : _safeRtdb.stream(_patientsPath);
+    return _decodePatients(sourceStream);
+  }
 
-    return sourceStream.map((data) {
+  /// Fetches the Patients list using a half-open admission window, if supplied.
+  Stream<List<PatientModel>> getPatientsListStream({
+    int? admissionFrom,
+    int? admissionTo,
+  }) {
+    if (admissionFrom == null && admissionTo == null) {
+      _backendApi?.refreshStream(_patientsPath);
+      return getPatientsStream();
+    }
+    if (admissionFrom == null ||
+        admissionTo == null ||
+        admissionFrom >= admissionTo) {
+      throw ArgumentError('Expected an ordered pair of admission bounds');
+    }
+    final source = isPostgres
+        ? _decodePatients(
+            _backendApi!.stream(
+              '$_patientsPath?admissionFrom=$admissionFrom&admissionTo=$admissionTo',
+            ),
+          )
+        : getPatientsStream();
+    // Check the complete result after pagination for servers that ignore the bounds.
+    return source.map(
+      (patients) => patients.where((patient) {
+        final admission = patient.admissionDate.millisecondsSinceEpoch;
+        return admission >= admissionFrom && admission < admissionTo;
+      }).toList(),
+    );
+  }
+
+  Stream<List<PatientModel>> _decodePatients(Stream<dynamic> source) {
+    return source.map((data) {
       final List<PatientModel> patients = [];
 
       if (data != null && data is Map) {

@@ -139,7 +139,8 @@ export async function prepareStaySnapshot(client: pg.PoolClient, snapshot: any, 
   discharge?: Date | string | number | null;
   previous?: any[];
   previousAdmission?: Date | string | number;
-  endRemoved?: boolean;
+  registrationEdit?: boolean;
+  endRemoved?: ReadonlySet<string>;
   mergePrevious?: boolean;
 }) {
   if (!Array.isArray(snapshot?.attendants)) return snapshot;
@@ -194,16 +195,24 @@ export async function prepareStaySnapshot(client: pg.PoolClient, snapshot: any, 
   if (previousAdmission != null && admissionDay < attendantDay(previousAdmission) &&
       previous.some(person => calendarDate(person.startDate) && person.startDate > admissionDay)) {
     for (const person of previous) {
-      if (rosterAtAdmission(matchingRosterRow(person, roster), admissionDay)) preExisting.add(person);
+      const row = matchingRosterRow(person, roster);
+      // When registration and roster were entered together, the old
+      // admission default follows the corrected registration. A separate
+      // arrival date belongs to the attendant, even on a backdated edit.
+      const entryDefault = context.registrationEdit && row?.created_at != null &&
+        person.startDate === attendantDay(previousAdmission) && attendantDay(row.created_at) === person.startDate;
+      if (entryDefault || rosterAtAdmission(row, admissionDay)) preExisting.add(person);
     }
   }
   const episode = { admission_date: admission, discharge_date: discharge };
   const attendants = admissionRoster([...people.values()], previous, episode, preExisting);
   if (endRemoved) {
-    // Keep the snapshot history of roster removals and close their marking period.
+    // An edit only submits the live roster. A snapshot-only association was
+    // never offered for removal, so omission alone must not close its window.
     const removed = previous.filter(person => !people.has(person.id));
     for (const person of admissionRoster(removed, previous, episode, preExisting)) {
-      attendants.push({ ...person, endDate: person.endDate ?? attendantDay(Date.now()) });
+      attendants.push(endRemoved.has(person.id) && !person.endDate
+        ? { ...person, endDate: attendantDay(Date.now()) } : person);
     }
   }
   return { ...snapshot, attendants: [...attendants, ...preserved] };

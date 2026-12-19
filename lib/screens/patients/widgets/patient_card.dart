@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../../../models/patient_model.dart';
 import '../../../widgets/patient_photo.dart';
 
@@ -24,6 +25,7 @@ class PatientCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final isActive =
         patient.status == 'active' || patient.status.toLowerCase() == 'paid';
     final attendeeNames =
@@ -150,6 +152,14 @@ class PatientCard extends StatelessWidget {
                             ),
                           ],
                         ],
+                      ),
+                      Text(
+                        'Admitted ${DateFormat('d MMM yyyy').format(patient.admissionDate.toLocal())}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       Text(
