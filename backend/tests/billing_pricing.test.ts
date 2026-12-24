@@ -121,6 +121,46 @@ describe('attendance-aware financial projection', () => {
   });
 });
 
+describe('checkout day ownership', () => {
+  const open = { id: 'open', status: 'active', room_type: 'general', cycle_id: cycle, admission_date: at(1) };
+  const other = { id: 'other', status: 'completed', room_type: 'lobby', cycle_id: String(Date.parse(at(2))),
+    admission_date: at(2), completed_at: at(4, 3, 30), total_cost: 400 };
+
+  it('keeps single-cycle checkout marks beyond the planned exit', async () => {
+    const f = fixture({ days: 1 });
+    const quote = await projectBilling(f.client, f.patient, { checkoutAt: new Date(at(4)) });
+    expect(quote.balances[cycle]).toMatchObject({ total: 800, actualPatientPresentDays: 4,
+      checkoutAdjustment: { amount: 200, billableDay: 4 } });
+  });
+
+  it('excludes foreign patient and attendant days until the 09:00 cutoff, ignoring cancellations', async () => {
+    const f = fixture({ days: 1, stays: [open, other, { ...other, id: 'void', admission_date: at(4), status: 'cancelled' }],
+      records: [
+        { kind: 'attendance', day: '2026-01-02', payload: { status: 'Absent' } },
+        { kind: 'attendant_attendance', day: '2026-01-03', payload: { attendantName: 'Helper', status: 'Present' } },
+        { kind: 'attendance', day: '2026-01-04', payload: { status: 'Present' } },
+      ] });
+    const quote = await projectBilling(f.client, f.patient, { checkoutAt: new Date(at(4)), includeDayCharges: true });
+    expect(quote.balances[cycle]).toMatchObject({ total: 200, actualPatientPresentDays: 1,
+      pendingAttendance: [{ day: '2026-01-01' }], dayCharges: [{ day: '2026-01-04', stayId: 'open' }] });
+    expect(quote.fields).toMatchObject({ total_present_days: 1, total_absent_days: 0 });
+  });
+
+  it('gives the latest transfer its day even when repricing the other cycle', async () => {
+    const stays = [
+      { ...open, status: 'completed', room_type: 'private', completed_at: at(3) },
+      { ...other, total_cost: 0 },
+      { ...open, id: 'shift', admission_date: at(3), notes: 'Room transfer' },
+    ];
+    const f = fixture({ days: 3, stays });
+    const patient = { ...f.patient, admission_balances: { [other.cycle_id]: { total: 0, finalized: true } } };
+    const result = await projectBilling(f.client, patient, { repairFinalizedZero: other.cycle_id, includeDayCharges: true });
+    expect(result.balances[cycle]).toMatchObject({ total: 900, segmentDays: { open: 1, shift: 1 },
+      dayCharges: [{ day: '2026-01-01', stayId: 'open' }, { day: '2026-01-03', stayId: 'shift' }] });
+    expect(result.balances[other.cycle_id]).toMatchObject({ total: 200, dayCharges: [{ day: '2026-01-02' }] });
+  });
+});
+
 describe('approval quotes share the final invoice engine', () => {
   it.each(['general', 'lobby'])('%s quotes ten additional days at ₹250 only after 60 billable days', async type => {
     const f = fixture({ days: 60, type });

@@ -67,6 +67,97 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
 
   afterAll(async () => { await app.close(); await pool.end(); });
 
+  describe('cross-cycle day ownership', () => {
+    const september = 1790497260000;
+    const november = 1795005000000;
+    const checkoutAt = Date.parse('2026-12-24T12:00:00+05:30');
+    const plannedExit = new Date('2026-10-11T12:00:00+05:30');
+    const settled = { total: 800, paid: 800, due: 0, status: 'Paid', finalized: true };
+
+    async function settleNovember() {
+      await create(november, [helper], patientId, '2B Lobby 1');
+      for (const day of ['2026-11-18', '2026-11-19']) {
+        await record(day, 'attendance', { status: 'Present' });
+        await record(day, 'attendant_attendance', { [helper.id]: 'Present' });
+      }
+      await query(`INSERT INTO payments(id,patient_id,cycle_id,amount,payment_date)
+        VALUES('nov-receipt',$1,$2,800,'2026-11-19')`, [patientId, String(november)]);
+      const result = await send('POST', `${patientPath}/discharge`, { checkoutAt: at(19) });
+      expect(result.statusCode, result.body).toBe(200);
+      const balance = (await patient()).admission_balances[november];
+      expect(balance).toMatchObject(settled);
+      return balance;
+    }
+
+    async function reconstructSeptember(exit: Date) {
+      const balance = await settleNovember();
+      // Reproduce a later reconstruction with an earlier registration than the settled stay.
+      await query("INSERT INTO rooms(id,room_number,room_type) VALUES('lobby:2B Lobby 2','2B Lobby 2','lobby')");
+      await query(`INSERT INTO stays(id,patient_id,patient_name,patient_snapshot,room_id,room_number,room_type,
+        cycle_id,admission_date,duration_days,expected_discharge_date,expiry_date,status,created_at,created_by)
+        VALUES('sep',$1,'Synthetic Episode',$2,'lobby:2B Lobby 2','2B Lobby 2','lobby',$3,$4,14,$5,$5,'active','2026-12-22','test-uid-admin')`,
+        [patientId, { admissionDate: september, attendants: [{ ...helper, startDate: '2026-09-27' }] },
+          String(september), new Date(september), exit]);
+      await query(`UPDATE patients SET admission_date=$2,registration_date=$2,exit_date=$3,status='active',
+        discharge_date=NULL,room_id='lobby:2B Lobby 2',room_number='2B Lobby 2' WHERE id=$1`,
+        [patientId, new Date(september), exit]);
+      return balance;
+    }
+
+    it('Uma 5302: overdue financials quote matches the stored zero and keeps November settled', async () => {
+      const balance = await reconstructSeptember(plannedExit);
+      const saved = await send('POST', `${patientPath}/recalculate-billing`, {});
+      expect(saved.statusCode, saved.body).toBe(200);
+      const stored = (await patient()).admission_balances[september];
+      expect(stored).toMatchObject({ total: 0, paid: 0, due: 0, status: 'Paid' });
+      expect(stored.pendingAttendance.at(-1).day).toBe('2026-10-11');
+      const before = await stay('2B Lobby 1');
+      for (const suffix of ['', `?checkoutAt=${checkoutAt}`]) {
+        const response = await send('GET', `${patientPath}/financials${suffix}`);
+        expect(response.statusCode, response.body).toBe(200);
+        const profile = response.json().patient;
+        expect(profile).toMatchObject({ admissionDate: september, advanceBilledAmount: 0, totalPaidAmount: 0,
+          currentDueAmount: 0, paymentStatus: 'Paid', totalPresentDays: 0, financialReconciliation: { accountNetPaid: 800 } });
+        expect(profile.admissionBalances[september]).toMatchObject({ total: 0, paid: 0, due: 0, status: 'Paid',
+          actualPatientPresentDays: 0, dayCharges: [], segmentCharges: { sep: 0 } });
+        expect(profile.admissionBalances[november]).toEqual(balance);
+      }
+      expect((await patient()).admission_balances[september]).toEqual(stored);
+      expect(await stay('2B Lobby 1')).toEqual(before);
+    });
+
+    it('persists each marked day once across overlapping episodes, including marks after November', async () => {
+      const balance = await reconstructSeptember(new Date(checkoutAt));
+      await record('2026-10-03', 'attendance', { status: 'Present' });
+      await record('2026-12-02', 'attendance', { status: 'Present' });
+      for (const body of [{}, { checkoutAt }]) {
+        const saved = await send('POST', `${patientPath}/recalculate-billing`, body);
+        expect(saved.statusCode, saved.body).toBe(200);
+        const current = await patient();
+        expect(current.admission_balances[september]).toMatchObject({ total: 400, due: 400, paid: 0,
+          actualPatientPresentDays: 2, segmentDays: { sep: 2 }, segmentAttendantCharges: { sep: 0 } });
+        expect(current.total_present_days).toBe(2);
+        expect(current.admission_balances[november]).toEqual(balance);
+        expect((await stay('sep')).total_cost).toBe('400.00');
+        expect((await stay('2B Lobby 1')).total_cost).toBe('800.00');
+      }
+    });
+
+    it('charges only the new mark after a sequential rejoin', async () => {
+      const balance = await settleNovember();
+      const registrationDate = at(22);
+      const rejoin = await send('POST', `${patientPath}/rejoin`, { registrationDate, requestId: 'later',
+        roomId: 'lobby:later', roomNumber: 'later', roomType: 'lobby', exitDate: null, exitDateUnconfirmed: true });
+      expect(rejoin.statusCode, rejoin.body).toBe(201);
+      await record('2026-11-23', 'attendance', { status: 'Present' });
+      const result = await send('GET', `${patientPath}/financials?checkoutAt=${checkoutAt}`);
+      expect(result.statusCode, result.body).toBe(200);
+      const balances = result.json().patient.admissionBalances;
+      expect(balances[registrationDate]).toMatchObject({ total: 200, due: 200, actualPatientPresentDays: 1 });
+      expect(balances[november]).toEqual(balance);
+    });
+  });
+
   describe('finalized zero sweep', () => {
     const start = Date.UTC(2026, 6, 1, 6);
     const cycle = String(start);

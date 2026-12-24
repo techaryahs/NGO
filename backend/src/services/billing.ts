@@ -132,6 +132,24 @@ export function receiptCycle(row: any, patient: any, stays: any[], context: 'rec
 type BillingSource = { stays: any[]; records: any[]; receipts: any[]; pricing: Record<string, any>; roster?: any[]; corrections?: any[] };
 type AttendantMark = { key: string; status: string; attendantName?: string; aadhaarNumber?: string };
 
+// Attendance is keyed by patient and local date. Even a frozen episode owns
+// its days. Compare effective segment starts before applying the winning
+// cycle's transfer and multi-bed pricing rules.
+function cycleDayOwner(groups: Map<string, any[]>) {
+    const windows = [...groups].flatMap(([cycleId, segments]) => segments
+        // Some frozen legacy invoices have totals but no usable stay interval.
+        .filter(s => s.admission_date != null && (s.status === 'active' || s.completed_at != null || s.updated_at != null))
+        .map(s => ({
+            cycleId, stay: s, first: dayKey(s.admission_date),
+            end: s.status === 'active' ? null : checkoutEnd(s.completed_at ?? s.updated_at),
+        })));
+    windows.sort(({ stay: a }, { stay: b }) =>
+        +new Date(b.admission_date) - +new Date(a.admission_date) ||
+        Number(explicitTransfer(b)) - Number(explicitTransfer(a)) ||
+        +new Date(b.created_at) - +new Date(a.created_at) || String(a.id).localeCompare(String(b.id)));
+    return (day: string) => windows.find(w => w.first <= day && (w.end == null || day < w.end))?.cycleId;
+}
+
 function snapshotAttendants(stay: any): any[] | undefined {
     const people = stay.patient_snapshot?.attendants;
     return Array.isArray(people) ? people.filter(person => person && typeof person === 'object') : undefined;
@@ -255,6 +273,7 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
     }
     if (!groups.has(currentCycle))
         groups.set(currentCycle, []);
+    const ownerOf = groups.size > 1 ? cycleDayOwner(groups) : () => currentCycle;
     // Legacy admissions may have a saved explicit invoice but no stay segments.
     // Preserve those charges; only the ledger supplies their payments/refunds.
     for (const id of Object.keys(patient.admission_balances ?? {}))
@@ -361,6 +380,7 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
             if (exclusive <= start) exclusive = nextDay(start);
             let billableDays = 0;
             for (let d = start; d < exclusive; d = nextDay(d)) {
+                if (ownerOf(d) !== cycleId) continue;
                 const candidates = segments.filter(s => {
                     if (dayKey(s.admission_date) > d)
                         return false;
@@ -550,7 +570,8 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
     }
     const current = balances[currentCycle];
     const rangeStart = dayKey(patient.admission_date), rangeEnd = dayKey(options.checkoutAt ?? (patient.status === 'discharged' ? patient.discharge_date ?? patient.exit_date ?? Date.now() : patient.exit_date ?? Date.now()));
-    const marks = [...attendance].filter(([d]) => d >= rangeStart && d <= rangeEnd).map(([, s]) => s);
+    const marks = [...attendance].filter(([d]) => d >= rangeStart && d <= rangeEnd && ownerOf(d) === currentCycle)
+        .map(([, s]) => s);
     const fields = { advance_billed_amount: decimal(money(current.total)), attendance_charges: '0.00', billing_amount_override: stays.length ? null : patient.billing_amount_override, total_paid_amount: decimal(money(current.netPaid)), current_due_amount: decimal(money(current.due)), refund_due_amount: decimal(money(current.refundDue)), total_refund_due_amount: decimal(Object.values(balances).reduce((sum, b) => sum + money(b.refundDue), 0)), total_refunded_amount: decimal(Object.values(balances).reduce((sum, b) => sum + money(b.refunded), 0)), payment_pending: current.due > 0, payment_status: current.status, admission_balances: balances, total_present_days: marks.filter(s => s === 'Present').length, total_absent_days: marks.filter(s => s === 'Absent').length };
     const conflictedStays = new Set(identityIssues.map(issue => issue.stayId));
     const writeCycle = repricedCycle ?? currentCycle;
