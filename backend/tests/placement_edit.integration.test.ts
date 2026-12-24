@@ -70,6 +70,60 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('placement edits on live
     expect({ roomId: row.room_id, roomNumber: row.room_number, floor: row.floor, lobby: row.lobby,
       bedIds: row.bed_ids, bedLabels: row.bed_labels }).toEqual(derivePlacement(row, stays));
   }
+  describe('shifted admission', () => {
+    const shift = Date.parse('2026-10-02T05:50:00.123Z');
+    const dates = async () => (await query(`SELECT id,admission_date::text AS start,
+      expected_discharge_date::text AS planned,cycle_id FROM stays WHERE patient_id='placement-p' ORDER BY admission_date`)).rows;
+    beforeEach(async () => {
+      await lobby(false);
+      await room('1D');
+      const transfer = await send('POST', '/patients/placement-p/transfer', {
+        requestId: 'shifted', expectedStayIds: ['placement-s'], shiftedAt: shift,
+        roomId: '1D', roomNumber: '1D', roomType: 'general', bedId: '1D-bed',
+      });
+      expect(transfer.statusCode, transfer.body).toBe(200);
+    });
+
+    it('applies other fields but ignores a registration echo on a later segment', async () => {
+      // An older client echoes millisecond dates even for higher-precision stored shifts.
+      await query("UPDATE stays SET admission_date=admission_date+interval '456 microseconds' WHERE id='shifted'");
+      const before = await dates();
+      const exit = Date.parse('2026-10-09T05:00:00Z');
+      const result = await send('PUT', '/stays/shifted', {
+        admissionDate: (await loaded()).registrationDate, expectedDischargeDate: exit, notes: 'edited',
+      });
+      expect(result.statusCode, result.body).toBe(200);
+      expect(result.json()).toMatchObject({ admissionDate: shift, expectedDischargeDate: exit, notes: 'edited' });
+      expect((await dates())[1].start).toBe(before[1].start);
+    });
+
+    it('moves only the registration segment when registration changes', async () => {
+      const before = await dates();
+      const earlier = Date.parse('2026-09-30T07:41:00Z');
+      const result = await send('PUT', '/patients/placement-p', { registrationDate: earlier, attendants: [] });
+      expect(result.statusCode, result.body).toBe(200);
+      expect(result.json().admissionDate).toBe(earlier);
+      const [anchor, shifted] = await dates();
+      expect(new Date(anchor.start).getTime()).toBe(earlier);
+      expect(anchor.cycle_id).toBe(String(earlier));
+      expect(shifted).toEqual({ ...before[1], cycle_id: String(earlier) });
+    });
+
+    it('rejects a deliberate new overlap and names both stays', async () => {
+      const before = await dates();
+      const result = await send('PUT', '/stays/shifted', { admissionDate: shift - 60000 });
+      expect(result.statusCode).toBe(400);
+      expect(result.json().message).toMatch(/1D.*shifted.*overlap.*2D Lobby 1.*placement-s/);
+      expect(await dates()).toEqual(before);
+    });
+
+    it('does not suppress a deliberate backdate with only a different-cycle predecessor', async () => {
+      await query("UPDATE stays SET cycle_id='prior' WHERE id='placement-s'");
+      const result = await send('PUT', '/stays/shifted', { admissionDate: Date.parse('2026-10-01') });
+      expect(result.statusCode).toBe(400);
+    });
+  });
+
   it('T1 incident: unrelated lobby edit heals the stale row copy', async () => {
     await lobby();
     const snapshot = await loaded();

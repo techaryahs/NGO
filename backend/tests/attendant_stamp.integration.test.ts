@@ -4,7 +4,7 @@ import { getClient, pool, query } from '../src/db/index.js';
 import { runMigrations } from '../src/db/migrate.js';
 import { dayKey, persistBilling, projectBilling } from '../src/services/billing.js';
 import { repairAttendantIdentities, repairAttendantStamps } from '../src/services/attendant_repair.js';
-import { repairStayTimelines } from '../src/services/timeline_repair.js';
+import { repairStayTimelines, startTimelineRepair } from '../src/services/timeline_repair.js';
 import { insertStayWithClient } from '../src/routes/stays.js';
 import { installTestFirebaseKeys, signedTestToken } from './helpers/auth.js';
 
@@ -66,6 +66,96 @@ describe.skipIf(process.env.RUN_PG_INTEGRATION !== '1')('attendant stamp and sta
   });
 
   afterAll(async () => { await app.close(); await pool.end(); });
+
+  describe('finalized zero sweep', () => {
+    const start = Date.UTC(2026, 6, 1, 6);
+    const cycle = String(start);
+    async function closed(days: number, paid: number, id = patientId, withAttendant = false) {
+      await create(start, withAttendant ? [helper] : [], id);
+      const result = await send('PUT', stayPath, { status: 'completed', completedAt: start + (days - 1) * 86400000 });
+      expect(result.statusCode, result.body).toBe(200);
+      expect((await patient(id)).admission_balances[cycle]).toMatchObject({ finalized: true, total: 0 });
+      if (paid) await query(`INSERT INTO payments(id,patient_id,cycle_id,amount,payment_date)
+        VALUES('receipt',$1,$2,$3,'2026-07-01')`, [id, cycle, paid]);
+    }
+    async function runSweep() {
+      const log = logger();
+      const stop = startTimelineRepair(log);
+      await stop();
+      expect(log.error.mock.calls).toEqual([]);
+      return log;
+    }
+    it('reprices 64 backfilled days, persists stay totals and is idempotent', async () => {
+      await closed(64, 24400, patientId, true);
+      await query(`INSERT INTO attendance_records(id,patient_id,kind,attendance_date,payload)
+        SELECT 'patient-'||n,$1,'attendance',date '2026-07-01'+n,'{"status":"Present"}'::jsonb FROM generate_series(0,63) n
+        UNION ALL SELECT 'helper-'||n,$1,'attendant_attendance',date '2026-07-01'+n,
+          jsonb_build_object('stamp-helper',CASE WHEN n<57 THEN 'Present' ELSE 'Absent' END) FROM generate_series(0,63) n`, [patientId]);
+      const frozen = await projectBilling({ query } as any, await patient());
+      expect(frozen.balances[cycle]).toMatchObject({ total: 0, refundDue: 24400 });
+      const log = await runSweep();
+      const after = await patient();
+      expect(after.admission_balances[cycle]).toMatchObject({ total: 24400, netPaid: 24400, due: 0, refundDue: 0,
+        finalized: true, status: 'Paid', actualPatientPresentDays: 64 });
+      expect(after).toMatchObject({ advance_billed_amount: '24400.00', total_paid_amount: '24400.00',
+        current_due_amount: '0.00', total_refund_due_amount: '0.00', payment_status: 'Paid' });
+      const segment = await stay();
+      expect(segment).toMatchObject({ total_cost: '24400.00', billing_summary: { amount: 24400, days: 64 } });
+      expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ patientId, cycleId: cycle,
+        paid: 24400, actualPatientPresentDays: 64 }), expect.any(String));
+      const repeated = await runSweep();
+      expect(repeated.info).toHaveBeenCalledWith(expect.objectContaining({ event: 'frozen_zero_summary', repaired: 0 }), expect.any(String));
+      expect(await patient()).toEqual(after);
+      expect(await stay()).toEqual(segment);
+    });
+    it.each([[0, 200, 0], [100, 100, 0], [300, 0, 100]])('prices a present day independently of receipts (%i)', async (paid, due, refundDue) => {
+      await closed(1, paid);
+      await record('2026-07-01', 'attendance', { status: 'Present' });
+      await runSweep();
+      expect((await patient()).admission_balances[cycle]).toMatchObject({ total: 200, paid, due, refundDue, finalized: true });
+    });
+    it('repairs a prior zero without rewriting a later settled cycle', async () => {
+      await closed(1, 200);
+      await record('2026-07-01', 'attendance', { status: 'Present' });
+      const other = String(at(1));
+      const settled = { total: 800, paid: 800, netPaid: 800, finalized: true, preserved: 'exact' };
+      await query(`UPDATE patients SET registration_date=$2,admission_date=$2,discharge_date=$2,
+        advance_billed_amount=800,total_paid_amount=800,admission_balances=admission_balances || $3::jsonb WHERE id=$1`,
+        [patientId, new Date(at(1)), { [other]: settled }]);
+      await query(`INSERT INTO payments(id,patient_id,cycle_id,amount,payment_date)
+        VALUES('second',$1,$2,800,'2026-11-01')`, [patientId, other]);
+      await runSweep();
+      const after = await patient();
+      expect(after.admission_balances[cycle]).toMatchObject({ total: 200, netPaid: 200, refundDue: 0 });
+      expect(after.admission_balances[other]).toEqual(settled);
+      expect(after.advance_billed_amount).toBe('800.00');
+      expect((await stay()).total_cost).toBe('200.00');
+    });
+    it.each(['genuine zero', 'finalized nonzero', 'denylisted ID', 'registration 5157', 'receipt only',
+      'unallocated receipt', 'legacy unallocated invoice', 'fixed stay charge', 'missing checkout'])
+      ('leaves %s untouched', async kind => {
+        const id = kind === 'denylisted ID' ? '-Ozqd9YQ5zcYTreXw0A0' : patientId;
+        await closed(1, kind === 'genuine zero' ? 0 : 250, id);
+        if (!['genuine zero', 'receipt only'].includes(kind)) await record('2026-07-01', 'attendance', { status: 'Present' }, id);
+        if (kind === 'finalized nonzero') await query(`UPDATE patients SET admission_balances=jsonb_set(admission_balances,
+          ARRAY[$2,'total'],'123'::jsonb) WHERE id=$1`, [id, cycle]);
+        if (kind === 'registration 5157') await query("UPDATE patients SET registration_number='5157' WHERE id=$1", [id]);
+        if (kind === 'unallocated receipt') await query("UPDATE payments SET cycle_id=NULL WHERE patient_id=$1", [id]);
+        if (kind === 'legacy unallocated invoice') {
+          await query("UPDATE payments SET cycle_id=NULL,source='firebase_export' WHERE patient_id=$1", [id]);
+          await query('UPDATE patients SET admission_balances=$2 WHERE id=$1', [id, { [cycle]: {
+            total: 0, paid: 250, refunded: 0, netPaid: 250, due: 0, refundDue: 250, finalized: true,
+          } }]);
+        }
+        if (kind === 'fixed stay charge') await query('UPDATE stays SET cost_override=999 WHERE patient_id=$1', [id]);
+        if (kind === 'missing checkout') await query('UPDATE stays SET completed_at=NULL WHERE patient_id=$1', [id]);
+        const before = [await patient(id), await stay()];
+        const log = await runSweep();
+        expect([await patient(id), await stay()]).toEqual(before);
+        if (kind === 'receipt only') expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({
+          patientId, cycleId: cycle, paid: 250, actualPatientPresentDays: 0 }), expect.any(String));
+      });
+  });
 
   it('S1 choke point preserves stored startDate and honors a deliberate endDate', async () => {
     await create(at(9), [helper, undated]);

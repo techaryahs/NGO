@@ -186,6 +186,8 @@ function billingAttendants(roster: any[], stays: any[]) {
 
 export async function projectBilling(client: pg.PoolClient, patient: any, options: {
     finalize?: boolean;
+    // Internal sweep only. All normal reads and checkout requests stay frozen.
+    repairFinalizedZero?: string;
     // Read-only hypothetical stay dates for an approval quote.
     stayEndDates?: Record<string, Date>;
     source?: BillingSource;
@@ -270,7 +272,7 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
     const accountPaid = receipts.reduce((sum, r) => sum + Math.max(0, money(r.amount)), 0);
     const accountRefunded = receipts.reduce((sum, r) => sum + Math.max(0, -money(r.amount)), 0);
     const legacyInvoice = patient.admission_balances?.[currentCycle];
-    const supportedLegacyInvoice = groups.size === 1 && patient.status === 'discharged' &&
+    const supportedLegacyInvoice = !options.repairFinalizedZero && groups.size === 1 && patient.status === 'discharged' &&
         !options.checkoutAt && !options.finalize && identityIssues.length === 0 && chargeIssues.length === 0 &&
         unallocated.length > 0 && unallocated.every(r => !r.cycle_id &&
             ['firebase_export', 'firebase_reconcile'].includes(r.source)) &&
@@ -295,6 +297,7 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
         accountRefunded: receipts.reduce((sum, r) => sum + Math.max(0, -money(r.amount)), 0) / 100,
     };
     const balances: Record<string, any> = {};
+    let repricedCycle: string | undefined;
     for (const [cycleId, segments] of groups) {
         const active = cycleId === currentCycle && patient.status.toLowerCase() !== 'discharged';
         const stored = patient.admission_balances?.[cycleId];
@@ -304,7 +307,16 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
         const saved = stored ?? (legacyFinal ? { total: segments.reduce((sum, s) => sum + money(s.total_cost), 0) / 100,
             segmentCharges: Object.fromEntries(segments.map(s => [s.id, money(s.total_cost) / 100])),
             segmentDays: Object.fromEntries(segments.map(s => [s.id, Number(s.billing_summary?.days ?? 0)])), finalized: true } : undefined);
-        const frozen = saved?.total != null && (cycleId !== currentCycle || saved.finalized === true || patient.status === 'discharged' && (!options.finalize || !options.checkoutAt));
+        const repair = cycleId === options.repairFinalizedZero && stored?.finalized === true &&
+            stored.total != null && money(stored.total) === 0 && segments.length > 0 &&
+            segments.every(s => s.status === 'completed' && s.completed_at != null);
+        if (repair) repricedCycle = cycleId;
+        // A previous admission must end at its own checkout, never the latest
+        // discharge or an updated_at timestamp from a later edit.
+        const checkoutAt = repair
+            ? new Date(stored.checkoutAt ?? Math.max(...segments.map(s => +new Date(s.completed_at))))
+            : cycleId === currentCycle ? options.checkoutAt : undefined;
+        const frozen = !repair && saved?.total != null && (cycleId !== currentCycle || saved.finalized === true || patient.status === 'discharged' && (!options.finalize || !options.checkoutAt));
         const charges: Record<string, number> = Object.fromEntries(segments.map(s => [s.id, 0]));
         const patientCharges: Record<string, number> = Object.fromEntries(segments.map(s => [s.id, 0]));
         const attendantCharges: Record<string, number> = Object.fromEntries(segments.map(s => [s.id, 0]));
@@ -314,8 +326,8 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
         const dayCharges: { day: string; stayId: string; amount: number; excluded: boolean; eligible: boolean }[] = [];
         let checkoutAdjustment: any = frozen ? saved.checkoutAdjustment : null;
         let actualPatientPresentDays = 0, projectedPatientPresentDays = 0;
-        if (!frozen && options.checkoutAt && cycleId === currentCycle)
-            checkoutAdjustment = { day: dayKey(options.checkoutAt), included: afterCheckoutCutoff(options.checkoutAt), includedInTotal: true, amount: 0, checkoutAt: options.checkoutAt.getTime() };
+        if (!frozen && checkoutAt)
+            checkoutAdjustment = { day: dayKey(checkoutAt), included: afterCheckoutCutoff(checkoutAt), includedInTotal: true, amount: 0, checkoutAt: checkoutAt.getTime() };
         if (segments.length && !frozen) {
             const associations = new Map<string, any[]>();
             for (const segment of segments) {
@@ -326,7 +338,7 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
             }
             const start = dayKey(segments[0].admission_date);
             let end: any, isActualCheckout = false;
-            if (options.checkoutAt && cycleId === currentCycle) { end = options.checkoutAt; isActualCheckout = true; }
+            if (checkoutAt) { end = checkoutAt; isActualCheckout = true; }
             else if (active) {
                 if (patient.exit_date) {
                     end = normalizeExitDate(patient.exit_date);
@@ -451,7 +463,7 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
                     attendantCharges[chosen.id] += cost(chosen) - patientCost;
                 }
                 days[chosen.id]++;
-                if (options.checkoutAt && cycleId === currentCycle && d === dayKey(options.checkoutAt)) {
+                if (checkoutAt && d === dayKey(checkoutAt)) {
                     const stayPricing = chosen.billing_summary?.pricing ?? pricing;
                     const base = baseDailyChargeCents(chosen.room_type, 0, stayPricing, patientBillable);
                     const patientAmount = longStay ? dailyChargeCents(chosen.room_type, 0, stayPricing, patientBillable, base) : base;
@@ -484,8 +496,12 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
             billed = money(saved.total);
         else if (!segments.length && cycleId !== currentCycle)
             billed = money(patient.admission_balances?.[cycleId]?.total ?? 0);
-        else if (!segments.length)
-            billed = patient.billing_amount_override != null ? money(patient.billing_amount_override) : money(patient.advance_billed_amount) + money(patient.attendance_charges);
+        else if (!segments.length) {
+            // A prior admission's cached charge can outlive its placement.
+            // A saved current invoice (including zero) owns its own amount.
+            const currentInvoice = patient.billing_amount_override ?? (groups.size > 1 ? stored?.total : null);
+            billed = currentInvoice != null ? money(currentInvoice) : money(patient.advance_billed_amount) + money(patient.attendance_charges);
+        }
         // Parse exact NUMERIC values returned by pg; do not sum IEEE decimal money.
         let paid = 0, refunded = 0;
         for (const r of receipts.filter(r => allocatedCycle(r) === cycleId)) {
@@ -500,7 +516,19 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
             refunded = accountRefunded;
         }
         const net = paid - refunded, due = Math.max(0, billed - net), excess = Math.max(0, net - billed);
-        balances[cycleId] = { ...(frozen ? saved : {}), cycleId, total: billed / 100, paid: paid / 100, refunded: refunded / 100, netPaid: net / 100, due: due / 100, refundDue: excess / 100, status: status(net, due, excess), segmentCharges: segments.length ? Object.fromEntries(Object.entries(charges).map(([k, v]) => [k, v / 100])) : (patient.admission_balances?.[cycleId]?.segmentCharges ?? {}), segmentDays: segments.length ? days : (patient.admission_balances?.[cycleId]?.segmentDays ?? {}), ...(!frozen && options.includeDayCharges ? { dayCharges } : {}), ...(!frozen ? { finalized: options.finalize === true && cycleId === currentCycle, provisional: false, pendingAttendance, actualPatientPresentDays, projectedPatientPresentDays, pricingBasis: 'actual_patient_present', checkoutAdjustment, checkoutAt: cycleId === currentCycle && options.checkoutAt ? options.checkoutAt.getTime() : null, plannedExitConfirmed: patient.exit_date != null } : {}) };
+        balances[cycleId] = {
+            ...(frozen ? saved : {}), cycleId, total: billed / 100, paid: paid / 100, refunded: refunded / 100,
+            netPaid: net / 100, due: due / 100, refundDue: excess / 100, status: status(net, due, excess),
+            segmentCharges: segments.length ? Object.fromEntries(Object.entries(charges).map(([k, v]) => [k, v / 100])) : (stored?.segmentCharges ?? {}),
+            segmentDays: segments.length ? days : (stored?.segmentDays ?? {}),
+            ...(!frozen && options.includeDayCharges ? { dayCharges } : {}),
+            ...(!frozen ? {
+                finalized: repair || options.finalize === true && cycleId === currentCycle, provisional: false,
+                pendingAttendance, actualPatientPresentDays, projectedPatientPresentDays, pricingBasis: 'actual_patient_present',
+                checkoutAdjustment, checkoutAt: checkoutAt?.getTime() ?? null,
+                plannedExitConfirmed: repair ? stored.plannedExitConfirmed : patient.exit_date != null,
+            } : {}),
+        };
         // A conflicting placement affects every identity it claims, not an
         // unrelated, independently evidenced historical invoice. Untagged or
         // unknown receipts (including refunds) cannot be bounded to one cycle.
@@ -525,15 +553,29 @@ export async function projectBilling(client: pg.PoolClient, patient: any, option
     const marks = [...attendance].filter(([d]) => d >= rangeStart && d <= rangeEnd).map(([, s]) => s);
     const fields = { advance_billed_amount: decimal(money(current.total)), attendance_charges: '0.00', billing_amount_override: stays.length ? null : patient.billing_amount_override, total_paid_amount: decimal(money(current.netPaid)), current_due_amount: decimal(money(current.due)), refund_due_amount: decimal(money(current.refundDue)), total_refund_due_amount: decimal(Object.values(balances).reduce((sum, b) => sum + money(b.refundDue), 0)), total_refunded_amount: decimal(Object.values(balances).reduce((sum, b) => sum + money(b.refunded), 0)), payment_pending: current.due > 0, payment_status: current.status, admission_balances: balances, total_present_days: marks.filter(s => s === 'Present').length, total_absent_days: marks.filter(s => s === 'Absent').length };
     const conflictedStays = new Set(identityIssues.map(issue => issue.stayId));
-    const computedStays = stays.map(s => { const b = balances[stayCycle(s, patient)]; return b && !conflictedStays.has(s.id) && s.status !== 'cancelled' && !(b.finalized && !options.finalize) && stayCycle(s, patient) === currentCycle ? { ...s, total_cost: decimal(money(b.segmentCharges[s.id] ?? 0)), billing_summary: { ...s.billing_summary, pricing: s.billing_summary?.pricing ?? pricing, days: b.segmentDays[s.id] ?? 0, amount: b.segmentCharges[s.id] ?? 0, admissionId: b.cycleId, provisional: false, checkoutAdjustment: b.checkoutAdjustment?.stayId == null || b.checkoutAdjustment.stayId === s.id ? b.checkoutAdjustment : null, pendingAttendance: b.pendingAttendance }, cycle_id: b.cycleId, daily_rate: s.daily_rate_is_manual ? s.daily_rate : null } : s; });
-    for (const s of computedStays) {
-        const b = balances[stayCycle(s, patient)];
-        if (!conflictedStays.has(s.id) && s.status !== 'cancelled' && stayCycle(s, patient) === currentCycle && !(b.finalized && !options.finalize) && b.segmentPatientCharges?.[s.id] != null) {
-            s.base_cost = decimal(money(b.segmentPatientCharges[s.id]));
-            s.extra_attendant_cost = decimal(money(b.segmentAttendantCharges[s.id]));
-        }
-    }
-    return { patient: { ...patient, ...fields, financial_reconciliation: { ...reconciliation, accountNetPaid: reconciliation.accountPaid - reconciliation.accountRefunded, provisional: false } }, fields, stays: computedStays, receipts, balances, reconciliation, attendance, repriceClosed: options.finalize === true,
+    const writeCycle = repricedCycle ?? currentCycle;
+    const repriceClosed = options.finalize === true || repricedCycle != null;
+    const computedStays = stays.map(s => {
+        const cycle = stayCycle(s, patient);
+        const b = balances[cycle];
+        if (!b || cycle !== writeCycle || conflictedStays.has(s.id) || s.status === 'cancelled' || (b.finalized && !repriceClosed)) return s;
+        return {
+            ...s, total_cost: decimal(money(b.segmentCharges[s.id] ?? 0)),
+            billing_summary: {
+                ...s.billing_summary, pricing: s.billing_summary?.pricing ?? pricing, days: b.segmentDays[s.id] ?? 0,
+                amount: b.segmentCharges[s.id] ?? 0, admissionId: b.cycleId, provisional: false,
+                checkoutAdjustment: b.checkoutAdjustment?.stayId == null || b.checkoutAdjustment.stayId === s.id ? b.checkoutAdjustment : null,
+                pendingAttendance: b.pendingAttendance,
+            },
+            cycle_id: b.cycleId, daily_rate: s.daily_rate_is_manual ? s.daily_rate : null,
+            ...(b.segmentPatientCharges?.[s.id] != null ? {
+                base_cost: decimal(money(b.segmentPatientCharges[s.id])),
+                extra_attendant_cost: decimal(money(b.segmentAttendantCharges[s.id])),
+            } : {}),
+        };
+    });
+    return { patient: { ...patient, ...fields, financial_reconciliation: { ...reconciliation, accountNetPaid: reconciliation.accountPaid - reconciliation.accountRefunded, provisional: false } }, fields, stays: computedStays, receipts, balances, reconciliation, attendance, repriceClosed,
+        repricedCycle,
         source: { stays: sourceStays, records, receipts, pricing, roster, corrections } };
 }
 
@@ -585,11 +627,18 @@ export async function quoteStayExtension(client: pg.PoolClient, patient: any, st
 }
 
 export async function persistBilling(client: pg.PoolClient, projection: Awaited<ReturnType<typeof projectBilling>>) {
-    const keys = Object.keys(projection.fields);
-    const values = Object.values(projection.fields).map(v => typeof v === 'object' && v !== null ? JSON.stringify(v) : v);
+    const currentCycle = String(new Date(projection.patient.admission_date).getTime());
+    const writeCycle = projection.repricedCycle ?? currentCycle;
+    const fields = writeCycle === currentCycle ? projection.fields : {
+        admission_balances: projection.fields.admission_balances,
+        total_refund_due_amount: projection.fields.total_refund_due_amount,
+        total_refunded_amount: projection.fields.total_refunded_amount,
+    };
+    const keys = Object.keys(fields);
+    const values = Object.values(fields).map(v => typeof v === 'object' && v !== null ? JSON.stringify(v) : v);
     const updated = (await client.query(`UPDATE patients SET ${keys.map((k, i) => `${k}=$${i + 2}`).join(',')},version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING *`, [projection.patient.id, ...values])).rows[0];
     const unresolvedStays = new Set(projection.reconciliation.cycleIdentityIssues.map(issue => issue.stayId));
-    for (const s of projection.stays.filter(s => !unresolvedStays.has(s.id) && s.status !== 'cancelled' && (projection.patient.status !== 'discharged' || projection.repriceClosed) && stayCycle(s, projection.patient) === String(new Date(projection.patient.admission_date).getTime())))
+    for (const s of projection.stays.filter(s => !unresolvedStays.has(s.id) && s.status !== 'cancelled' && (projection.patient.status !== 'discharged' || projection.repriceClosed) && stayCycle(s, projection.patient) === writeCycle))
         await client.query('UPDATE stays SET total_cost=$2,billing_summary=$3::jsonb,cycle_id=$4,daily_rate=$5,base_cost=COALESCE($6,base_cost),extra_attendant_cost=COALESCE($7,extra_attendant_cost),updated_at=CURRENT_TIMESTAMP WHERE id=$1', [s.id, s.total_cost, JSON.stringify(s.billing_summary), s.cycle_id, s.daily_rate, s.base_cost, s.extra_attendant_cost]);
     projection.patient = { ...updated, financial_reconciliation: projection.patient.financial_reconciliation };
     return projection;

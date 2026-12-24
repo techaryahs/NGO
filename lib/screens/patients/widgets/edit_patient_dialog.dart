@@ -74,7 +74,8 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
   List<RoomModel> _availableRooms = [];
   List<BedModel> _availableBeds = [];
   Map<String, dynamic> _pricing = const {};
-  List<String> _currentStayIds = []; // Track multiple stays
+  List<StayModel> _currentStays = [];
+  Iterable<String> get _currentStayIds => _currentStays.map((stay) => stay.id);
   String? _loadedRoomId;
   String? _historicalRoomType;
 
@@ -303,10 +304,6 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
       // Load stays even after discharge, when roomId has already been cleared.
       // The latest stay preserves the room type needed for a correct edit-time
       // estimate.
-      _currentStayIds = stays
-          .where((stay) => stay.status == 'active')
-          .map((stay) => stay.id)
-          .toList();
       if (stays.isNotEmpty) {
         final sortedStays = [...stays]
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -317,6 +314,7 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
       // records can have a missing/stale patient.roomId after a lobby-to-room
       // transfer even though their active stay still contains the room.
       final activeStays = stays.where((s) => s.status == 'active').toList();
+      _currentStays = activeStays;
       if (activeStays.isNotEmpty) {
         final activeRoomStay = activeStays
             .where((stay) => stay.bedId != null || stay.bedNumber != null)
@@ -328,8 +326,6 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
             activeRoomStay?.roomNumber ?? widget.patient.roomNumber;
         if (effectiveRoomId.trim().isNotEmpty ||
             storedRoomNumber?.trim().isNotEmpty == true) {
-          _currentStayIds = activeStays.map((s) => s.id).toList();
-
           // Find current room and beds
           final currentRoom =
               rooms.where((r) => r.id == effectiveRoomId).firstOrNull ??
@@ -387,14 +383,13 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
               }
             }
             _loadedBeds = List<BedModel>.from(_selectedBeds);
-            _currentStayIds = activeStays
+            _currentStays = activeStays
                 .where(
                   (stay) =>
                       stay.roomId == effectiveRoomId ||
                       stay.roomNumber.trim().toLowerCase() ==
                           currentRoom.roomIdentifier.trim().toLowerCase(),
                 )
-                .map((stay) => stay.id)
                 .toList();
           }
         }
@@ -727,6 +722,12 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
       final currentAdmissionDate = widget.patient.admissionDate;
       final displayedStayStart =
           _selectedRegistrationDate ?? currentAdmissionDate;
+      final registrationChanged =
+          _selectedRegistrationDate?.millisecondsSinceEpoch !=
+          widget.patient.registrationDate?.millisecondsSinceEpoch;
+      final exitChanged =
+          _selectedExitDate?.millisecondsSinceEpoch !=
+          widget.patient.exitDate?.millisecondsSinceEpoch;
 
       final structuredAttendants = <AttendantModel>[];
       final photos = ServiceLocator().photoRtdbService;
@@ -844,8 +845,9 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
             : _addressController.text.trim(),
         'registrationNumber': newReg.isEmpty ? widget.patient.registrationNumber : newReg,
         'notes': _updatedNotesWithFileNumber(),
-        'registrationDate': _selectedRegistrationDate?.millisecondsSinceEpoch,
-        'exitDate': _selectedExitDate?.millisecondsSinceEpoch,
+        if (registrationChanged)
+          'registrationDate': _selectedRegistrationDate?.millisecondsSinceEpoch,
+        if (exitChanged) 'exitDate': _selectedExitDate?.millisecondsSinceEpoch,
         'panCardNumber': _panCardController.text.trim().isEmpty
             ? null
             : _panCardController.text.trim(),
@@ -985,12 +987,18 @@ class _EditPatientDialogState extends State<EditPatientDialog> {
       for (final removed in previousRefs.difference(currentRefs)) {
         await photos.deletePhoto(removed);
       }
-      if (!placementChanged) {
-        for (final stayId in _currentStayIds) {
-          await roomService.updateStayDates(
-            stayId,
-            admissionDate:
-                _selectedRegistrationDate ?? widget.patient.admissionDate,
+      // Patient PUT moves the cycle anchor, including a completed first stay.
+      // Only a changed exit needs a separate write to the active segments.
+      if (!placementChanged && exitChanged) {
+        for (final stay in _currentStays) {
+          final isAnchor = stay.admissionDate.isAtSameMomentAs(
+            currentAdmissionDate,
+          );
+          await roomService.updateStayPlannedExit(
+            stay.id,
+            segmentStart: registrationChanged && isAnchor
+                ? displayedStayStart
+                : stay.admissionDate,
             exitDate: _selectedExitDate,
           );
         }

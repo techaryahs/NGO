@@ -4,7 +4,7 @@ import { attendantAadhaar, keepAttendantAliases, provisionalAttendantId, snapsho
 import type { EpisodeStay } from './attendant_roster.js';
 
 // Hard exclusion from the attendant-stamp repair request (Surendra, Reg 5157).
-const DO_NOT_REPAIR = ['-Ozqd9YQ5zcYTreXw0A0'];
+export const DO_NOT_REPAIR = ['-Ozqd9YQ5zcYTreXw0A0'];
 const INTERVAL_MS = 60 * 60 * 1000;
 type RepairLogger = Record<'info' | 'warn' | 'error', (data: any, message: string) => void>;
 type Evidence = { stayId: string; cycleId: string | null; attendantId: string | null; attendantName: string; from: string; to: string };

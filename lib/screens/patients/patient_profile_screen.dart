@@ -21,40 +21,72 @@ import '../attendance/attendance_service.dart';
 import 'utils/patient_info_download.dart';
 import '../../widgets/patient_photo.dart';
 
-double _patientPaymentTotal(
-  PatientModel patient, {
-  DateTime? from,
-  DateTime? through,
-}) {
-  if (patient.financialReconciliation.isNotEmpty) {
-    if (from == null) return patient.accountNetPaid;
-    final cycle = from.millisecondsSinceEpoch.toString();
-    if (cycle == StayBilling.currentCycle(patient)) {
-      return patient.effectivePaidAmount;
-    }
-    final balance = patient.admissionBalances[cycle];
-    return balance is Map ? (balance['netPaid'] as num?)?.toDouble() ?? 0 : 0;
-  }
-  final payments = patient.payments;
-  final paymentHistoryTotal = (payments ?? []).fold<double>(0, (
-    total,
-    payment,
-  ) {
-    if (from != null && payment.cycleId != null) {
-      if (payment.cycleId != from.millisecondsSinceEpoch.toString()) {
-        return total;
-      }
-    } else if (from != null) {
-      // An untagged historical receipt cannot be assigned by its date.
-      return total;
-    }
-    if (through != null && payment.date.isAfter(through)) return total;
-    return total + payment.amount;
-  });
+// Read the same admission for the overview, collection controls and export.
+// Legacy responses can lack a balance or carry only reconciliation flags.
+({
+  double total,
+  double paid,
+  double due,
+  double refundDue,
+  double refunded,
+  bool blocked,
+  String status,
+}) _currentFinancials(PatientModel patient) {
+  final cycle = StayBilling.currentCycle(patient);
+  final entry = patient.admissionBalances[cycle];
+  final balance = entry is Map ? entry : const {};
+  double? amount(String key) => (balance[key] as num?)?.toDouble();
+  final blocked = balance.containsKey('reconciliationRequired')
+      ? balance['reconciliationRequired'] == true
+      : patient.financialReconciliation['required'] == true;
+  final total =
+      amount('total') ??
+      patient.advanceBilledAmount + patient.attendanceCharges;
+  final refunded =
+      amount('refunded') ??
+      (patient.admissionBalances.isEmpty ? patient.totalRefundedAmount : 0.0);
 
-  return payments == null
-      ? (patient.totalPaidAmount ?? 0)
-      : paymentHistoryTotal;
+  double legacyPaid() {
+    final gross = amount('paid');
+    if (gross != null) return gross - refunded;
+    final payments = patient.payments;
+    if (patient.financialReconciliation.isNotEmpty || payments == null) {
+      return patient.totalPaidAmount ?? 0;
+    }
+    // A receipt date alone does not establish admission ownership.
+    return payments
+        .where((p) => p.cycleId == cycle)
+        .fold<double>(0, (sum, p) => sum + p.amount);
+  }
+
+  final paid = amount('netPaid') ?? legacyPaid();
+  final due =
+      amount('due') ?? (total - paid).clamp(0.0, double.infinity).toDouble();
+  final refundEligible =
+      !blocked &&
+      balance['provisional'] != true &&
+      (balance['refundEligible'] ?? !patient.financialUncertain) == true;
+  final refundDue = patient.admissionBalances.isEmpty
+      ? patient.confirmedRefundDueAmount
+      : refundEligible
+      ? amount('refundDue') ?? 0.0
+      : 0.0;
+  final status = blocked
+      ? 'Reconciliation required'
+      : paid > total
+      ? 'Payment Exceeded'
+      : due > 0
+      ? (paid > 0 ? 'Partially Paid' : 'Unpaid')
+      : 'Paid';
+  return (
+    total: total,
+    paid: paid,
+    due: due,
+    refundDue: refundDue,
+    refunded: refunded,
+    blocked: blocked,
+    status: status,
+  );
 }
 
 class PatientProfileScreen extends StatefulWidget {
@@ -147,6 +179,7 @@ class _PatientProfileScreenState extends State<PatientProfileScreen>
     if (_paymentDialogOpen) return;
     _paymentDialogOpen = true;
     try {
+      final financials = _currentFinancials(currentPatient);
       final result = await showPatientPaymentDialog(
         context: context,
         patientName: currentPatient.fullName,
@@ -154,14 +187,9 @@ class _PatientProfileScreenState extends State<PatientProfileScreen>
         bedsCount: currentPatient.bedIds?.length ?? 1,
         attendantsCount: currentPatient.attendants?.length ?? 0,
         roomIdentifier: currentPatient.roomNumber,
-        alreadyPaid: _patientPaymentTotal(
-          currentPatient,
-          from: currentPatient.admissionDate,
-        ),
+        alreadyPaid: financials.paid,
         showPayLater: false,
-        totalBillOverride:
-            currentPatient.advanceBilledAmount +
-            currentPatient.attendanceCharges,
+        totalBillOverride: financials.total,
         patientId: currentPatient.id,
         allowOfflineMethods: true,
         checkoutAt:
@@ -219,8 +247,7 @@ class _PatientProfileScreenState extends State<PatientProfileScreen>
                 .join(', ')
           : '';
 
-      final totalAmount =
-          patient.advanceBilledAmount + patient.attendanceCharges;
+      final financials = _currentFinancials(patient);
 
       final excel = Excel.createExcel();
 
@@ -338,22 +365,22 @@ class _PatientProfileScreenState extends State<PatientProfileScreen>
 
       billingSheet.appendRow([
         TextCellValue('Total Amount'),
-        TextCellValue(currencyFmt.format(totalAmount)),
+        TextCellValue(currencyFmt.format(financials.total)),
       ]);
 
       billingSheet.appendRow([
         TextCellValue('Paid Amount'),
-        TextCellValue(currencyFmt.format(patient.totalPaidAmount ?? 0)),
+        TextCellValue(currencyFmt.format(financials.paid)),
       ]);
 
       billingSheet.appendRow([
         TextCellValue('Pending Amount'),
-        TextCellValue(currencyFmt.format(patient.currentDueAmount ?? 0)),
+        TextCellValue(currencyFmt.format(financials.due)),
       ]);
 
       billingSheet.appendRow([
         TextCellValue('Payment Status'),
-        TextCellValue(patient.paymentStatus ?? 'Pending'),
+        TextCellValue(financials.status),
       ]);
       final currentBalance =
           patient.admissionBalances[StayBilling.currentCycle(patient)];
@@ -846,29 +873,13 @@ class _PatientProfileScreenState extends State<PatientProfileScreen>
         final isActive =
             currentPatient.status == 'active' ||
             currentPatient.status.toLowerCase() == 'paid';
-        final currentCyclePaid = _patientPaymentTotal(
-          currentPatient,
-          from: currentPatient.admissionDate,
-        );
-        final currentCycleTotal =
-            currentPatient.advanceBilledAmount +
-            currentPatient.attendanceCharges;
-        final currentCycleDue =
-            currentPatient.financialReconciliation.isNotEmpty
-            ? currentPatient.effectiveDueAmount
-            : (currentCycleTotal - currentCyclePaid).clamp(0, double.infinity);
-        final balance = currentPatient
-            .admissionBalances[StayBilling.currentCycle(currentPatient)];
-        final collectionBlocked =
-            balance is Map && balance.containsKey('reconciliationRequired')
-            ? balance['reconciliationRequired'] == true
-            : currentPatient.financialReconciliation['required'] == true;
+        final financials = _currentFinancials(currentPatient);
         final showPayBtn =
             isActive &&
             (!needsCheckout || _checkoutPatient != null) &&
-            currentCycleDue > 0 &&
-            !collectionBlocked;
-        final payBtnLabel = currentCyclePaid > 0 ? 'Pay Remaining' : 'Pay Now';
+            financials.due > 0 &&
+            !financials.blocked;
+        final payBtnLabel = financials.paid > 0 ? 'Pay Remaining' : 'Pay Now';
         final photoBytes = _decodePhoto(currentPatient.photoDataUrl);
 
         return Scaffold(
@@ -1622,26 +1633,7 @@ class _OverviewTab extends StatelessWidget {
 
   Widget _buildFinancialSummary() {
     final currencyFmt = NumberFormat.currency(symbol: "₹", decimalDigits: 0);
-    final paidAmount = _patientPaymentTotal(
-      patient,
-      from: patient.admissionDate,
-    );
-    final total = patient.advanceBilledAmount + patient.attendanceCharges;
-    final pending = patient.financialReconciliation.isNotEmpty
-        ? patient.effectiveDueAmount
-        : (total - paidAmount).clamp(0, double.infinity);
-    final paymentStatus = paidAmount > total
-        ? 'Payment Exceeded'
-        : pending > 0
-        ? (paidAmount > 0 ? 'Partially Paid' : 'Unpaid')
-        : 'Paid';
-    final cycleBalance =
-        patient.admissionBalances[StayBilling.currentCycle(patient)];
-    final collectionBlocked =
-        cycleBalance is Map &&
-            cycleBalance.containsKey('reconciliationRequired')
-        ? cycleBalance['reconciliationRequired'] == true
-        : patient.financialReconciliation['required'] == true;
+    final financials = _currentFinancials(patient);
     return _Section(
       label: "Financial Summary",
       child: Column(
@@ -1658,30 +1650,30 @@ class _OverviewTab extends StatelessWidget {
             Text(
               'Account net receipts: ${currencyFmt.format(patient.accountNetPaid)}; unallocated: ${currencyFmt.format(patient.financialReconciliation['unallocatedNet'] ?? 0)}',
             ),
-          if (patient.confirmedRefundDueAmount > 0)
+          if (financials.refundDue > 0)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: Text(
-                'Payment exceeded — refund due: ${currencyFmt.format(patient.confirmedRefundDueAmount)}',
+                'Payment exceeded — refund due: ${currencyFmt.format(financials.refundDue)}',
                 style: const TextStyle(
                   color: Colors.deepOrange,
                   fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-          if (patient.totalRefundedAmount > 0)
+          if (financials.refunded > 0)
             Text(
-              'Refunded: ${currencyFmt.format(patient.totalRefundedAmount)}',
+              'Refunded: ${currencyFmt.format(financials.refunded)}',
             ),
           _Row2(
             _InfoField(
               label: "Total Amount",
-              value: currencyFmt.format(total),
+              value: currencyFmt.format(financials.total),
               icon: Icons.receipt_long_outlined,
             ),
             _InfoField(
               label: "Paid Amount",
-              value: currencyFmt.format(paidAmount),
+              value: currencyFmt.format(financials.paid),
               icon: Icons.check_circle_outline,
             ),
           ),
@@ -1689,21 +1681,19 @@ class _OverviewTab extends StatelessWidget {
           _Row2(
             _InfoField(
               label: "Pending Amount",
-              value: currencyFmt.format(pending),
+              value: currencyFmt.format(financials.due),
               icon: Icons.pending_actions_outlined,
             ),
             _InfoField(
               label: "Payment Status",
-              value: patient.financialReconciliation['required'] == true
-                  ? 'Reconciliation required'
-                  : paymentStatus,
+              value: financials.status,
               icon: Icons.info_outline,
             ),
           ),
           if (onRecordPayment != null &&
               ['active', 'paid'].contains(patient.status.toLowerCase()))
             FilledButton.icon(
-              onPressed: pending > 0 && !collectionBlocked
+              onPressed: financials.due > 0 && !financials.blocked
                   ? onRecordPayment
                   : null,
               icon: const Icon(Icons.receipt_long),

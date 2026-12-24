@@ -1,6 +1,7 @@
 import { getClient, query } from '../db/index.js';
 import type { RawStayRow } from '../routes/stays.js';
 import { explicitTransfer, stayOverlap } from './stay_timeline.js';
+import { repairFrozenZeroBalances } from './frozen_zero_repair.js';
 
 type RepairLogger = Record<'info' | 'warn' | 'error', (data: any, message: string) => void>;
 const intervalMs = 60 * 60 * 1000;
@@ -81,7 +82,9 @@ export async function repairStayTimelines(log: RepairLogger) {
 export function startTimelineRepair(log: RepairLogger) {
   let running: Promise<unknown> | undefined;
   const run = () => {
-    if (!running) running = repairStayTimelines(log).finally(() => { running = undefined; });
+    if (!running) running = repairStayTimelines(log)
+      .then(() => repairFrozenZeroBalances(log))
+      .finally(() => { running = undefined; });
   };
   const timer = setInterval(run, intervalMs);
   timer.unref();

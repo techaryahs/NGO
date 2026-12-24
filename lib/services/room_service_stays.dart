@@ -812,18 +812,17 @@ extension RoomServiceStays on RoomService {
     }
   }
 
-  Future<void> updateStayDates(
+  Future<void> updateStayPlannedExit(
     String stayId, {
-    required DateTime admissionDate,
-    DateTime? exitDate,
+    required DateTime segmentStart,
+    required DateTime? exitDate,
   }) async {
     final durationDays = PricingHelper.calculateStayDays(
-      admissionDate,
+      segmentStart,
       exitDate,
     );
-    final end = exitDate ?? admissionDate.add(Duration(days: durationDays));
+    final end = exitDate ?? segmentStart.add(Duration(days: durationDays));
     final updates = {
-      'admissionDate': admissionDate.millisecondsSinceEpoch,
       'durationDays': durationDays,
       'expectedDischargeDate': end.millisecondsSinceEpoch,
       'expiryDate': end.millisecondsSinceEpoch,

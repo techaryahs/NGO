@@ -460,9 +460,23 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
       [old.patient_id, stayCycle(old, patient)])).rowCount)
       throw httpError(409, 'A fixed stay total cannot replace an admission with date corrections');
 
-    const editedAdmission = body.admissionDate == null ? new Date(old.admission_date) : new Date(body.admissionDate);
+    const storedAdmission = new Date(old.admission_date);
+    let editedAdmission = body.admissionDate == null ? storedAdmission : new Date(body.admissionDate);
     if (!Number.isFinite(editedAdmission.getTime())) throw httpError(400, 'Invalid stay admission date');
-    const changedAdmission = editedAdmission.getTime() !== new Date(old.admission_date).getTime();
+    // Older Edit Patient clients echoed registration on every placement. Only
+    // ignore that exact echo when an earlier segment proves a transfer.
+    if (editedAdmission < storedAdmission &&
+        [toEpochMs(patient.registration_date), toEpochMs(patient.admission_date)].includes(editedAdmission.getTime())) {
+      const owner = stayCycle(old, patient);
+      const preceding = await client.query(`SELECT id,cycle_id,
+          jsonb_build_object('admissionDate',patient_snapshot->'admissionDate') AS patient_snapshot
+        FROM stays WHERE patient_id=$1 AND id<>$2 AND status<>'cancelled' AND admission_date<$3`,
+        [old.patient_id, id, storedAdmission]);
+      if (preceding.rows.some(s => stayCycle(s, patient) === owner)) {
+        editedAdmission = storedAdmission;
+      }
+    }
+    const changedAdmission = editedAdmission.getTime() !== storedAdmission.getTime();
     // The URL identifies the stay being edited. A cached snapshot from
     // another admission cannot supply that stay's roster or its windows.
     let sentAttendants = body.patientSnapshot?.attendants;
@@ -518,7 +532,7 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
         bed_label = $22,
         notes = $23,
         long_stay_daily_rate = $24,
-        admission_date = $25,
+        admission_date = COALESCE($25, admission_date),
         patient_snapshot = COALESCE($26::jsonb, patient_snapshot),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $1
@@ -548,7 +562,7 @@ export async function stayRoutes(fastify: FastifyInstance, _opts: FastifyPluginO
         body.bedLabel || null,
         body.notes || null,
         body.longStayDailyRate ?? null,
-        editedAdmission,
+        changedAdmission ? editedAdmission : null,
         snapshot == null ? null : JSON.stringify(snapshot),
       ]
     );

@@ -3,6 +3,23 @@ import { projectBilling, receiptCycle, stayCycle, newStayIdentity } from '../src
 import { formatPatient } from '../src/routes/patients.js';
 
 describe('unallocated payment reconciliation', () => {
+  it('keeps a settled prior invoice out of a zero current cycle awaiting placement', async () => {
+    const admission = new Date('2026-12-13T06:00:00Z');
+    const cycle = String(admission.getTime());
+    const patient = { id: 'two-cycles', status: 'active', admission_date: admission,
+      advance_billed_amount: '800.00', current_due_amount: '800.00', admission_balances: {
+        prior: { total: 800, finalized: true }, [cycle]: { total: 0, paid: 0, due: 0 },
+      } };
+    const projection = await projectBilling({} as any, patient, { source: {
+      stays: [], records: [], pricing: {}, roster: [],
+      receipts: [{ id: 'prior-receipt', cycle_id: 'prior', amount: '800.00' }],
+    } });
+    const response = formatPatient(projection.patient);
+    expect(response.financialReconciliation.accountNetPaid).toBe(800);
+    expect(response.admissionBalances[cycle]).toMatchObject({ total: 0, netPaid: 0, due: 0, status: 'Paid' });
+    expect(response).toMatchObject({ advanceBilledAmount: 0, totalPaidAmount: 0, currentDueAmount: 0, paymentStatus: 'Paid' });
+  });
+
   it('counts receipt 5110 once in its explicit historical cycle, rather than trusting saved paid totals', async () => {
     const historical = '1786249800000';
     const start = new Date(1791716975040);
